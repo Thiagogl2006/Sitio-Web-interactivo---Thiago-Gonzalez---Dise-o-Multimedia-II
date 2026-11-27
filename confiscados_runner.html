@@ -1,0 +1,4675 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CONFISCADOS - Juego Oficial p5.js</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0a0e17;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Courier New', monospace;
+      color: #fff;
+    }
+    canvas {
+      box-shadow: 0 4px 20px rgba(0,0,0,0.8);
+      border: 2px solid #2d3e58;
+      max-width: 100vw;
+      max-height: 100vh;
+      object-fit: contain;
+    }
+    #game-hud-bar {
+      position: absolute;
+      top: 6px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      pointer-events: none;
+      font-size: 11px;
+      color: rgba(255,255,255,0.6);
+      z-index: 100;
+    }
+  </style>
+</head>
+<body>
+  <div id="game-hud-bar">
+    <span>CONFISCADOS // MOTOR P5.JS 1.9</span>
+    <span>CLICK / TECLADO PARA INTERACTUAR</span>
+  </div>
+
+  <script>
+// =============================================================================
+// 1. SISTEMA DE SONIDO SINTETIZADO (Web Audio API)
+// =============================================================================
+let audioCtx;
+function initAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume();
+  }
+  // La música arranca sola apenas hay un gesto del usuario (primer
+  // click/tecla), que es cuando el navegador permite audio. Si todavía no
+  // sonó ninguna pista, arranca con el tema de portada.
+  if (!escenaMusicaActual) {
+    cambiarMusicaEscena('PORTADA');
+  }
+}
+function playSound(type, opts) {
+  initAudio();
+  if (!audioCtx) return;
+  opts = opts || {};
+  let now = audioCtx.currentTime;
+  let osc = audioCtx.createOscillator();
+  let gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  if (type === 'typewriter') {
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(120 + Math.random() * 40, now);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+    osc.start(now);
+    osc.stop(now + 0.03);
+  } else if (type === 'voice') {
+    // Balbuceo tipo "Animal Crossing": blip corto y agudo, con el tono
+    // base propio de cada personaje (opts.baseFreq) y una leve variación
+    // aleatoria para que suene como sílabas habladas y no un pitido plano.
+    let base = opts.baseFreq || 340;
+    let freq = base * (0.85 + Math.random() * 0.4);
+    osc.type = 'square';
+    let filtroVoz = audioCtx.createBiquadFilter();
+    filtroVoz.type = 'lowpass';
+    filtroVoz.frequency.value = base * 3.2;
+    osc.disconnect();
+    osc.connect(filtroVoz);
+    filtroVoz.connect(gain);
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * (0.7 + Math.random() * 0.5), now + 0.055);
+    gain.gain.setValueAtTime(0.0001, now);
+    // Volumen del balbuceo subido (antes 0.09): ahora se escucha bien por
+    // encima de la música de fondo sin llegar a saturar.
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  } else if (type === 'shutterClose' || type === 'shutterOpen') {
+    // Sonido mecánico de persiana: ruido filtrado + resonancia metálica.
+    const abrir = type === 'shutterOpen';
+    const dur = abrir ? 0.82 : 0.72;
+    const bufferSize = Math.floor(audioCtx.sampleRate * dur);
+    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const t = i / audioCtx.sampleRate;
+      const env = Math.min(1, t * 18) * Math.min(1, (dur - t) * 9);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const ruido = audioCtx.createBufferSource();
+    const filtro = audioCtx.createBiquadFilter();
+    const gRuido = audioCtx.createGain();
+    ruido.buffer = buffer;
+    filtro.type = 'bandpass';
+    filtro.frequency.setValueAtTime(900, now);
+    filtro.frequency.exponentialRampToValueAtTime(180, now + dur);
+    filtro.Q.value = 1.15;
+    gRuido.gain.setValueAtTime(0.0001, now);
+    gRuido.gain.linearRampToValueAtTime(abrir ? 0.20 : 0.24, now + 0.04);
+    gRuido.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    ruido.connect(filtro); filtro.connect(gRuido); gRuido.connect(audioCtx.destination);
+    ruido.start(now); ruido.stop(now + dur);
+    const metal = audioCtx.createOscillator();
+    const gMetal = audioCtx.createGain();
+    metal.type = 'sawtooth';
+    const f0 = abrir ? 115 : 145;
+    const f1 = abrir ? 230 : 82;
+    metal.frequency.setValueAtTime(f0, now);
+    metal.frequency.exponentialRampToValueAtTime(f1, now + dur);
+    gMetal.gain.setValueAtTime(0.0001, now);
+    gMetal.gain.linearRampToValueAtTime(abrir ? 0.055 : 0.075, now + 0.03);
+    gMetal.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    metal.connect(gMetal); gMetal.connect(audioCtx.destination);
+    metal.start(now); metal.stop(now + dur);
+  } else if (type === 'lift') {
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(150, now);
+    osc.frequency.exponentialRampToValueAtTime(300, now + 0.15);
+    gain.gain.setValueAtTime(0.17, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  } else if (type === 'drop') {
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(250, now);
+    osc.frequency.exponentialRampToValueAtTime(100, now + 0.12);
+    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  } else if (type === 'bell') {
+    // Campanita de "siguiente pasajero" tipo timbre de mostrador (ding-dong).
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, now);
+    gain.gain.setValueAtTime(0.32, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+    osc.start(now);
+    osc.stop(now + 0.5);
+    let osc2 = audioCtx.createOscillator();
+    let gain2 = audioCtx.createGain();
+    osc2.connect(gain2);
+    gain2.connect(audioCtx.destination);
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(660, now + 0.18);
+    gain2.gain.setValueAtTime(0.0001, now + 0.18);
+    gain2.gain.linearRampToValueAtTime(0.28, now + 0.19);
+    gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+    osc2.start(now + 0.18);
+    osc2.stop(now + 0.8);
+  } else if (type === 'stamp') {
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(80, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.1);
+    gain.gain.setValueAtTime(0.4, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  } else if (type === 'sting_acierto') {
+    // Pequeño "sting" de acierto: dos notas cortas y brillantes,
+    // ascendentes, como una campanita de confirmación. La idea es que el
+    // jugador aprenda a asociar este sonido con "la jugué bien", sin que
+    // el juego se lo diga con texto.
+    let notasOk = [880, 1174.7];
+    notasOk.forEach((freq, i) => {
+      let o = audioCtx.createOscillator();
+      let g = audioCtx.createGain();
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.type = 'sine';
+      let t = now + i * 0.07;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+      o.start(t);
+      o.stop(t + 0.13);
+    });
+  } else if (type === 'sting_error') {
+    // Pequeño "sting" de error: dos tonos graves y levemente
+    // desafinados entre sí (para que suenen "mal" sin ser un buzzer
+    // exagerado), asociando el sonido con "la jugué mal".
+    let o2 = audioCtx.createOscillator();
+    let g2 = audioCtx.createGain();
+    o2.connect(g2);
+    g2.connect(audioCtx.destination);
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(180, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.14);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.15, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    osc.start(now);
+    osc.stop(now + 0.16);
+    o2.type = 'square';
+    o2.frequency.setValueAtTime(171, now);
+    g2.gain.setValueAtTime(0.0001, now);
+    g2.gain.linearRampToValueAtTime(0.09, now + 0.01);
+    g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    o2.start(now);
+    o2.stop(now + 0.16);
+  } else if (type === 'puff') {
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(60, now);
+    osc.frequency.linearRampToValueAtTime(40, now + 0.3);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  } else if (type === 'scan') {
+    // Sonido de la máquina de rayos X escaneando un paquete: barrido +
+    // beep de confirmación al final.
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(300, now);
+    osc.frequency.exponentialRampToValueAtTime(900, now + 0.18);
+    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.start(now);
+    osc.stop(now + 0.18);
+    let osc2 = audioCtx.createOscillator();
+    let gain2 = audioCtx.createGain();
+    osc2.connect(gain2);
+    gain2.connect(audioCtx.destination);
+    osc2.type = 'square';
+    osc2.frequency.setValueAtTime(1200, now + 0.19);
+    gain2.gain.setValueAtTime(0.0001, now + 0.19);
+    gain2.gain.linearRampToValueAtTime(0.12, now + 0.2);
+    gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    osc2.start(now + 0.19);
+    osc2.stop(now + 0.27);
+  } else if (type === 'dniLift') {
+    // Sonido corto al levantar el DNI para mirarlo de cerca: un "clic"
+    // de cartón más un breve roce de papel (ruido blanco filtrado).
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(500, now);
+    osc.frequency.exponentialRampToValueAtTime(720, now + 0.05);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.15, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    osc.start(now);
+    osc.stop(now + 0.1);
+    let bufferSize = Math.floor(audioCtx.sampleRate * 0.08);
+    let buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+    let data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+    }
+    let noiseSrc = audioCtx.createBufferSource();
+    noiseSrc.buffer = buffer;
+    let noiseFilter = audioCtx.createBiquadFilter();
+    noiseFilter.type = 'highpass';
+    noiseFilter.frequency.value = 2200;
+    let noiseGain = audioCtx.createGain();
+    noiseGain.gain.setValueAtTime(0.09, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    noiseSrc.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(audioCtx.destination);
+    noiseSrc.start(now);
+  } else if (type === 'final_JUSTICIA') {
+    // Final verdadero: fanfarria breve y triunfal, ascendente.
+    let notas = [523.25, 659.25, 783.99, 1046.5];
+    notas.forEach((freq, i) => {
+      let o = audioCtx.createOscillator();
+      let g = audioCtx.createGain();
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.type = 'triangle';
+      let t = now + i * 0.13;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.28, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+      o.start(t);
+      o.stop(t + 0.55);
+    });
+  } else if (type === 'final_CORRUPTO') {
+    // Final corrupto: tintineo de monedas cayendo.
+    for (let i = 0; i < 6; i++) {
+      let o = audioCtx.createOscillator();
+      let g = audioCtx.createGain();
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.type = 'sine';
+      let t = now + i * 0.06 + Math.random() * 0.02;
+      let freq = 1200 + Math.random() * 900;
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 0.6, t + 0.15);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.17, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      o.start(t);
+      o.stop(t + 0.2);
+    }
+  } else if (type === 'final_TIRANO') {
+    // Final tirano: zumbido grave, disonante y opresivo.
+    let o2 = audioCtx.createOscillator();
+    let g2 = audioCtx.createGain();
+    o2.connect(g2);
+    g2.connect(audioCtx.destination);
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(55, now + 1.4);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.25, now + 0.1);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
+    osc.start(now);
+    osc.stop(now + 1.4);
+    o2.type = 'sawtooth';
+    o2.frequency.setValueAtTime(116, now);
+    o2.frequency.exponentialRampToValueAtTime(58, now + 1.4);
+    g2.gain.setValueAtTime(0.0001, now);
+    g2.gain.linearRampToValueAtTime(0.18, now + 0.1);
+    g2.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
+    o2.start(now);
+    o2.stop(now + 1.4);
+  } else if (type === 'final_MEDIOCRE') {
+    // Final neutro: dos notas planas y sin gracia.
+    let o2 = audioCtx.createOscillator();
+    let g2 = audioCtx.createGain();
+    o2.connect(g2);
+    g2.connect(audioCtx.destination);
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(300, now);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.start(now);
+    osc.stop(now + 0.2);
+    o2.type = 'square';
+    o2.frequency.setValueAtTime(260, now + 0.22);
+    g2.gain.setValueAtTime(0.14, now + 0.22);
+    g2.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    o2.start(now + 0.22);
+    o2.stop(now + 0.42);
+  } else if (type === 'money') {
+    // Sonido de "plata" al aceptar un soborno: un tintineo rápido de
+    // monedas subiendo de tono, como una caja registradora chica.
+    let notasPlata = [1046.5, 1318.5, 1568.0, 1864.7];
+    notasPlata.forEach((freq, i) => {
+      let o = audioCtx.createOscillator();
+      let g = audioCtx.createGain();
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.type = 'triangle';
+      let t = now + i * 0.045;
+      o.frequency.setValueAtTime(freq, t);
+      o.frequency.exponentialRampToValueAtTime(freq * 1.15, t + 0.09);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.22, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+      o.start(t);
+      o.stop(t + 0.15);
+    });
+    // un par de "clinks" metálicos superpuestos para dar textura de monedas
+    for (let i = 0; i < 3; i++) {
+      let o = audioCtx.createOscillator();
+      let g = audioCtx.createGain();
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.type = 'square';
+      let t = now + 0.02 + i * 0.06 + Math.random() * 0.02;
+      let freq = 2200 + Math.random() * 1400;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.05, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+      o.start(t);
+      o.stop(t + 0.09);
+    }
+  } else if (type === 'scanStart') {
+    // Barrido largo de la máquina de rayos X al entrar a la pantalla de
+    // inspección: un tono que sube lento, como si el escáner se encendiera.
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(80, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.6);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.1, now + 0.05);
+    gain.gain.setValueAtTime(0.1, now + 0.5);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+    osc.start(now);
+    osc.stop(now + 0.66);
+    let filtroZumbido = audioCtx.createBiquadFilter();
+    filtroZumbido.type = 'lowpass';
+    filtroZumbido.frequency.value = 900;
+    osc.disconnect();
+    osc.connect(filtroZumbido);
+    filtroZumbido.connect(gain);
+    let osc2 = audioCtx.createOscillator();
+    let gain2 = audioCtx.createGain();
+    osc2.connect(gain2);
+    gain2.connect(audioCtx.destination);
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(1400, now + 0.62);
+    gain2.gain.setValueAtTime(0.0001, now + 0.62);
+    gain2.gain.linearRampToValueAtTime(0.14, now + 0.64);
+    gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.82);
+    osc2.start(now + 0.62);
+    osc2.stop(now + 0.83);
+  }
+}
+// =============================================================================
+// 1B. MÚSICA DE FONDO POR ESCENA (estilo "Papers, Please": un vals lento y
+// melancólico tipo acordeón de Europa del Este, en vez de un drone
+// industrial). Todo sintetizado con Web Audio, sin archivos externos.
+// Hay tres pistas distintas: PORTADA (portada/menú), JUEGO (durante los
+// turnos de inspección) y CIERRE (pantalla de final). musicaGainNode es el
+// volumen maestro de música, controlado con [M].
+// =============================================================================
+let musicaGainNode = null;
+let musicaActiva = true; // se puede silenciar con la tecla [M]
+let escenaMusicaActual = null; // 'PORTADA' | 'JUEGO' | 'CIERRE'
+let generacionMusica = 0; // se incrementa al cambiar de escena: apaga los loops viejos
+function asegurarMusicaGainNode() {
+  if (!musicaGainNode && audioCtx) {
+    musicaGainNode = audioCtx.createGain();
+    musicaGainNode.gain.value = musicaActiva ? 0.85 : 0;
+    musicaGainNode.connect(audioCtx.destination);
+  }
+}
+// Punto de entrada único para cambiar la música según la pantalla. Cada
+// pista programa sus propios setTimeout recursivos, pero todos chequean
+// "miGeneracion === generacionMusica" antes de sonar y de reprogramarse,
+// así que cambiar de escena apaga solo la pista anterior sin tener que
+// llevar la cuenta de cada oscilador activo.
+function cambiarMusicaEscena(escena) {
+  if (!audioCtx) return;
+  asegurarMusicaGainNode();
+  if (escenaMusicaActual === escena) return;
+  escenaMusicaActual = escena;
+  generacionMusica++;
+  let miGeneracion = generacionMusica;
+  if (escena === 'PORTADA') iniciarMusicaPortada(miGeneracion);
+  else if (escena === 'JUEGO') iniciarMusicaJuego(miGeneracion);
+  else if (escena === 'CIERRE') iniciarMusicaCierre(miGeneracion);
+}
+function alternarMusicaFondo() {
+  musicaActiva = !musicaActiva;
+  if (musicaGainNode && audioCtx) {
+    musicaGainNode.gain.setTargetAtTime(musicaActiva ? 0.85 : 0, audioCtx.currentTime, 0.4);
+  }
+}
+// -----------------------------------------------------------------------
+// MÚSICA DE PORTADA: ambiente disperso y ominoso, sin pulso definido, como
+// el silencio tenso de una oficina de aduana antes de empezar el turno.
+// -----------------------------------------------------------------------
+const PORTADA_ACORDES = [
+  [110.0, 130.81, 164.81],  // Am
+  [98.0, 116.54, 146.83],   // Gm
+  [87.31, 103.83, 130.81]   // Fm
+];
+function iniciarMusicaPortada(miGeneracion) {
+  programarPadPortada(miGeneracion, 0);
+  programarRumorPortada(miGeneracion);
+}
+function programarPadPortada(miGeneracion, indice) {
+  if (miGeneracion !== generacionMusica || !audioCtx) return;
+  if (musicaActiva && musicaGainNode) {
+    let now = audioCtx.currentTime;
+    let acorde = PORTADA_ACORDES[indice % PORTADA_ACORDES.length];
+    acorde.forEach((freq, i) => {
+      let o = audioCtx.createOscillator();
+      let g = audioCtx.createGain();
+      let filt = audioCtx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = 500;
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(freq, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.05 - i * 0.008, now + 2.2);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 6.0);
+      o.connect(filt);
+      filt.connect(g);
+      g.connect(musicaGainNode);
+      o.start(now);
+      o.stop(now + 6.1);
+    });
+  }
+  setTimeout(() => programarPadPortada(miGeneracion, indice + 1), 5800);
+}
+// rumor grave intermitente, como un generador o el viento en la garita
+function programarRumorPortada(miGeneracion) {
+  if (miGeneracion !== generacionMusica || !audioCtx) return;
+  if (musicaActiva && musicaGainNode) {
+    let now = audioCtx.currentTime;
+    let o = audioCtx.createOscillator();
+    let g = audioCtx.createGain();
+    let filt = audioCtx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.value = 160;
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(45, now);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.05, now + 1.5);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 4.5);
+    o.connect(filt);
+    filt.connect(g);
+    g.connect(musicaGainNode);
+    o.start(now);
+    o.stop(now + 4.6);
+  }
+  let proximo = 6000 + Math.random() * 4000;
+  setTimeout(() => programarRumorPortada(miGeneracion), proximo);
+}
+// -----------------------------------------------------------------------
+// MÚSICA DE JUEGO: vals lento en Re menor con dominante mayor (armónico),
+// bajo "oom-pah-pah" tipo acordeón, más una melodía escasa y melancólica
+// encima. Este es el tema principal, inspirado en el estilo de "Papers,
+// Please" (vals de acordeón de Europa del Este) en vez de un drone plano.
+// -----------------------------------------------------------------------
+const JUEGO_TEMPO_BPM = 88;
+const JUEGO_BEAT_SEC = 60 / JUEGO_TEMPO_BPM;
+// Cada acorde: [raíz grave para el bajo, raíz, tercera, quinta para el "pah"]
+const JUEGO_PROGRESION = [
+  { bajo: 73.42, notas: [146.83, 174.61, 220.00] },  // Dm  (D2 / D3 F3 A3)
+  { bajo: 58.27, notas: [116.54, 146.83, 174.61] },  // Bb  (Bb1 / Bb2 D3 F3)
+  { bajo: 49.00, notas: [98.00, 116.54, 146.83] },   // Gm  (G1 / G2 Bb2 D3)
+  { bajo: 55.00, notas: [110.00, 138.59, 164.81] }   // A   (A1 / A2 C#3 E3) dominante armónico
+];
+// Escala de Re menor armónico para la melodía (con sensible C#).
+const JUEGO_ESCALA_MELODIA = [293.66, 329.63, 349.23, 392.00, 440.00, 466.16, 554.37, 587.33];
+function iniciarMusicaJuego(miGeneracion) {
+  programarCompasJuego(miGeneracion, 0);
+  programarMelodiaJuego(miGeneracion);
+}
+// Toca un compás de 3 tiempos ("oom-pah-pah") con timbre de acordeón
+// (ondas filtradas en banda media + un leve tremolo) y avanza al siguiente
+// acorde de la progresión.
+function programarCompasJuego(miGeneracion, indiceCompas) {
+  if (miGeneracion !== generacionMusica || !audioCtx) return;
+  if (musicaActiva && musicaGainNode) {
+    let now = audioCtx.currentTime;
+    let acorde = JUEGO_PROGRESION[indiceCompas % JUEGO_PROGRESION.length];
+    let beat = JUEGO_BEAT_SEC;
+    // Tiempo 1 ("oom"): nota grave de bajo, tipo tuba/contrabajo.
+    let oBajo = audioCtx.createOscillator();
+    let gBajo = audioCtx.createGain();
+    let filtBajo = audioCtx.createBiquadFilter();
+    filtBajo.type = 'lowpass';
+    filtBajo.frequency.value = 220;
+    oBajo.type = 'sawtooth';
+    oBajo.frequency.setValueAtTime(acorde.bajo, now);
+    gBajo.gain.setValueAtTime(0.0001, now);
+    gBajo.gain.linearRampToValueAtTime(0.16, now + 0.02);
+    gBajo.gain.exponentialRampToValueAtTime(0.0001, now + beat * 0.9);
+    oBajo.connect(filtBajo);
+    filtBajo.connect(gBajo);
+    gBajo.connect(musicaGainNode);
+    oBajo.start(now);
+    oBajo.stop(now + beat);
+    // Tiempos 2 y 3 ("pah-pah"): acorde en el registro medio, con un
+    // filtro banda-media y un ligero tremolo para simular la lengüeta de
+    // un acordeón/bandoneón en vez de un pad limpio.
+    [1, 2].forEach((tiempo) => {
+      let tBeat = now + tiempo * beat;
+      acorde.notas.forEach((freq) => {
+        let o = audioCtx.createOscillator();
+        let g = audioCtx.createGain();
+        let filt = audioCtx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.value = 900;
+        filt.Q.value = 0.7;
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(freq, tBeat);
+        g.gain.setValueAtTime(0.0001, tBeat);
+        g.gain.linearRampToValueAtTime(0.045, tBeat + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, tBeat + beat * 0.85);
+        o.connect(filt);
+        filt.connect(g);
+        g.connect(musicaGainNode);
+        // tremolo rápido, característico del fuelle del acordeón
+        let lfo = audioCtx.createOscillator();
+        let lfoGain = audioCtx.createGain();
+        lfo.frequency.value = 7;
+        lfoGain.gain.value = 0.012;
+        lfo.connect(lfoGain);
+        lfoGain.connect(g.gain);
+        lfo.start(tBeat);
+        lfo.stop(tBeat + beat * 0.85);
+        o.start(tBeat);
+        o.stop(tBeat + beat * 0.85);
+      });
+    });
+  }
+  setTimeout(() => programarCompasJuego(miGeneracion, indiceCompas + 1), JUEGO_BEAT_SEC * 3 * 1000);
+}
+// Melodía triste y escasa, como tarareada por el propio inspector: suena
+// por encima del vals cada pocos compases, nunca de forma continua.
+function programarMelodiaJuego(miGeneracion) {
+  if (miGeneracion !== generacionMusica || !audioCtx) return;
+  if (musicaActiva && musicaGainNode && Math.random() < 0.7) {
+    let now = audioCtx.currentTime;
+    let freq = JUEGO_ESCALA_MELODIA[Math.floor(Math.random() * JUEGO_ESCALA_MELODIA.length)];
+    let o = audioCtx.createOscillator();
+    let g = audioCtx.createGain();
+    let filt = audioCtx.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.value = 1800;
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(freq, now);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.08, now + 0.4);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + JUEGO_BEAT_SEC * 2.5);
+    o.connect(filt);
+    filt.connect(g);
+    g.connect(musicaGainNode);
+    o.start(now);
+    o.stop(now + JUEGO_BEAT_SEC * 2.6);
+  }
+  let proximaNota = JUEGO_BEAT_SEC * 3 * 1000 * (2 + Math.floor(Math.random() * 2));
+  setTimeout(() => programarMelodiaJuego(miGeneracion), proximaNota);
+}
+// -----------------------------------------------------------------------
+// MÚSICA DE CIERRE: pad cálido y resuelto (mayor), más simple y en calma
+// que el vals de juego, con un arpegio tipo campanita ocasional.
+// -----------------------------------------------------------------------
+const CIERRE_ACORDES = [
+  [174.61, 220.00, 261.63], // F
+  [130.81, 164.81, 196.00], // C
+  [146.83, 185.00, 220.00]  // Dm7-ish (resuelve suave)
+];
+const CIERRE_ARPEGIO = [523.25, 659.25, 783.99, 1046.5];
+function iniciarMusicaCierre(miGeneracion) {
+  programarPadCierre(miGeneracion, 0);
+  programarArpegioCierre(miGeneracion);
+}
+function programarPadCierre(miGeneracion, indice) {
+  if (miGeneracion !== generacionMusica || !audioCtx) return;
+  if (musicaActiva && musicaGainNode) {
+    let now = audioCtx.currentTime;
+    let acorde = CIERRE_ACORDES[indice % CIERRE_ACORDES.length];
+    acorde.forEach((freq) => {
+      let o = audioCtx.createOscillator();
+      let g = audioCtx.createGain();
+      let filt = audioCtx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = 1200;
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(freq, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.06, now + 1.5);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 4.8);
+      o.connect(filt);
+      filt.connect(g);
+      g.connect(musicaGainNode);
+      o.start(now);
+      o.stop(now + 4.9);
+    });
+  }
+  setTimeout(() => programarPadCierre(miGeneracion, indice + 1), 4600);
+}
+function programarArpegioCierre(miGeneracion) {
+  if (miGeneracion !== generacionMusica || !audioCtx) return;
+  if (musicaActiva && musicaGainNode) {
+    let now = audioCtx.currentTime;
+    CIERRE_ARPEGIO.forEach((freq, i) => {
+      let o = audioCtx.createOscillator();
+      let g = audioCtx.createGain();
+      o.connect(g);
+      g.connect(musicaGainNode);
+      o.type = 'sine';
+      let t = now + i * 0.16;
+      o.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.07, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+      o.start(t);
+      o.stop(t + 1.0);
+    });
+  }
+  let proximo = 5000 + Math.random() * 4000;
+  setTimeout(() => programarArpegioCierre(miGeneracion), proximo);
+}
+// =============================================================================
+// 2. PALETA Y ESTILOS
+// =============================================================================
+const PAL = {
+  bgExterior: '#232528',
+  pisoParedExt: '#181a1b',
+  paredCabina: '#2b231d',
+  mostradorVerde: '#1e281f',
+  mostradorSombra: '#111812',
+  mesaBg: '#121112',
+  docFondo: '#d6cdb8',
+  docFondoSecundario: '#c7bca5',
+  docBorde: '#3d3124',
+  docTexto: '#1c1712',
+  selloMorado: '#3c2f66',
+  selloRojo: '#8c1f1f',
+  selloAmarillo: '#705f1a',
+  selloVerde: '#1f6b3a'
+};
+function fc(hexStr) { fill(color(hexStr)); }
+function sc(hexStr) { stroke(color(hexStr)); }
+let spritePersonajes = null;
+const coordsPersonajes = [
+  { col: 0, fila: 0 },
+  { col: 1, fila: 0 },
+  { col: 2, fila: 0 },
+  { col: 0, fila: 1 },
+  { col: 1, fila: 1 },
+  { col: 2, fila: 1 }
+];
+// =============================================================================
+// 3. DATOS DE PERSONAJES
+// =============================================================================
+let personajes = [
+  {
+    // El Turro (ILEGAL)
+    nombre: "KEVIN", apodo: "El Turro de Boca",
+    intro: "Q onda compañero…. traje altas llantas de Chile, nada raro.",
+    dialogoOferta: "Esto queda entre vos y yo, compa, no viste nada.",
+    dialogoPasa: "Gracia gato, te dejo un par por la ayuda.",
+    dialogoDetenido: "Alto logi sos gato, amigo de la yuta, sos boleta.",
+    pistaAnguloMin: 80, pistaAnguloMax: 110, pistaTexto: "Etiquetas pegadas sobre marcas de lujo.",
+    esIlegal: true, veredictoTexto: "Contrabando textil comercial no declarado.",
+    zonas: [{ relX: -0.8, relY: -0.5, relW: 1.6, relH: 1.0, texto: "Varias zapatillas nuevas repetidas, preparadas para reventa." }],
+    ofreceSoborno: true, montoSoborno: 50, tieneRetruque: true,
+    retruqueTexto: "te agrego 50 mas pero dejame pasar gato",
+    sobornoAceptadoTexto: "¡Sos un crack, guachin! Tomá, quedate con esto.",
+    tipoAvatar: 0, pesoKg: "12.4",
+    anchoCaja: 80, altoCaja: 22, profCaja: 50,
+    colorCarton: [35, 45, 65], colorDetalle: [180, 150, 40],
+    vozBase: 320
+  },
+  {
+    // El Cheto (ILEGAL)
+    nombre: "DANTE", apodo: "El Cheto de Nordelta",
+    intro: "Que onda brooo, recién bajé del avión y traje la Play 5 para jugar al FIFA con la banda.",
+    dialogoOferta: "¿Me jodes gordo? Yo no puse eso ahí, no digas nada y te doy unos pesos.",
+    dialogoPasa: "Gracias broo, si querés un celu nuevo tirame un call.",
+    dialogoDetenido: "No puede ser bro, me arruinaste el finde, le digo a mi viejo que te eche.",
+    pistaAnguloMin: 170, pistaAnguloMax: 200, pistaTexto: "Doble fondo visible con costuras de cinta.",
+    esIlegal: true, veredictoTexto: "Contrabando con compartimento oculto.",
+    zonas: [{ relX: -0.7, relY: -0.5, relW: 1.4, relH: 1.0, texto: "Varios teléfonos de alta gama empaquetados para reventa." }],
+    ofreceSoborno: true, montoSoborno: 30, tieneRetruque: false, retruqueTexto: "",
+    sobornoAceptadoTexto: "De 10, gordo. Sos un tipazo, después te mando un saludo.",
+    tipoAvatar: 1, pesoKg: "4.1",
+    anchoCaja: 32, altoCaja: 32, profCaja: 32,
+    colorCarton: [60, 62, 65], colorDetalle: [200, 50, 50],
+    vozBase: 300
+  },
+  {
+    // La Influencer (ILEGAL)
+    nombre: "ANTONELLA", apodo: "La Influencer",
+    intro: "Hola amorrrr, traje celu nuevo, maquillaje Dior y ropita con la tarjeta de papi.",
+    dialogoOferta: "Ay gordii, por favor dejame pasar, te pago un all inclusive.",
+    dialogoPasa: "Bye amore, besitoss.",
+    dialogoDetenido: "Ay no por favor, mi papá me va a matar, no voy a ir a Punta Cana.",
+    pistaAnguloMin: 10, pistaAnguloMax: 40, pistaTexto: "Sellos de aduana de origen adulterados.",
+    esIlegal: true, veredictoTexto: "Contrabando de mercadería no declarada pagada con tarjeta ajena.",
+    zonas: [{ relX: -0.75, relY: -0.5, relW: 1.5, relH: 1.0, texto: "Gran cantidad de cremas y cosméticos repetidos para reventa." }],
+    ofreceSoborno: true, montoSoborno: 80, tieneRetruque: false, retruqueTexto: "",
+    sobornoAceptadoTexto: "¡Amiga, amamos! Sos lo más, ya mismo te etiqueto en el perfil.",
+    tipoAvatar: 2, pesoKg: "3.2",
+    anchoCaja: 52, altoCaja: 18, profCaja: 38,
+    colorCarton: [140, 105, 100], colorDetalle: [240, 220, 210],
+    vozBase: 480
+  },
+  {
+    // La Abuela (ILEGAL / Armada hasta los dientes)
+    nombre: "NORBERTA", apodo: "La Abuela",
+    intro: "Ay, mi amor, qué cara de buen nieto tenés. ¿No querés un bizcochito casero?",
+    dialogoOferta: "Mirá, mi hijito, llevate estos billetitos y comprate unos caramelos, pero no mires la escopeta que le llevo al abuelo.",
+    dialogoPasa: "Gracias, mi amor, Dios te bendiga y te cuide en la garita.",
+    dialogoDetenido: "¡Ay, insolente de porquería! ¡Soltame o te meto un escopetazo en medio de la frente, atrevido!",
+    pistaAnguloMin: 130, pistaAnguloMax: 160, pistaTexto: "Bulto metálico oculto entre los ovillos de lana.",
+    esIlegal: true, veredictoTexto: "Contrabando de arma de fuego oculta entre insumos de tejido.",
+    zonas: [{ relX: -0.7, relY: -0.5, relW: 1.4, relH: 1.0, texto: "Paquetes sospechosos de cocaína y una escopeta oculta." }],
+    ofreceSoborno: true, montoSoborno: 40, tieneRetruque: false, retruqueTexto: "",
+    sobornoAceptadoTexto: "Qué nietito divino que tengo. Cuidate mucho, mi cielo, nos vemos la próxima.",
+    tipoAvatar: 3, pesoKg: "6.5",
+    anchoCaja: 42, altoCaja: 32, profCaja: 32,
+    colorCarton: [114, 94, 67], colorDetalle: [50, 40, 30],
+    vozBase: 260
+  },
+  {
+    // El de la Secta (LEGAL)
+    nombre: "AURELIO", apodo: "El de la Secta",
+    intro: "Saludos, hermano de la luz. Llevo cristales de cuarzo inscriptos para la transición energética.",
+    dialogoOferta: "",
+    dialogoPasa: "Que la energía del cosmos te guíe, hermano. Te ganaste un cuarzo de la buena onda.",
+    dialogoDetenido: "¡Infeliz ignorante! Has interrumpido el cosmos, las fuerzas oscuras te cobrarán esta falta de fe.",
+    pistaAnguloMin: 260, pistaAnguloMax: 290, pistaTexto: "Cristales de cuarzo inscriptos con símbolos rituales.",
+    esIlegal: false, veredictoTexto: "Cristales rituales declarados en norma. Falso positivo.",
+    zonas: [{ relX: -0.6, relY: -0.6, relW: 1.2, relH: 1.2, texto: "Velas y piedras de cuarzo declaradas para uso ritual." }],
+    ofreceSoborno: false, montoSoborno: 0, tieneRetruque: false, retruqueTexto: "",
+    tipoAvatar: 4, pesoKg: "8.7",
+    anchoCaja: 24, altoCaja: 68, profCaja: 24,
+    colorCarton: [70, 45, 75], colorDetalle: [220, 200, 100],
+    vozBase: 340
+  },
+  {
+    // El Nerd (LEGAL)
+    nombre: "OTAKU", apodo: "El Nerd",
+    intro: "Emm hola caracola, la Comic Con estuvo épica y tengo la declaración jurada de cada figura.",
+    dialogoOferta: "",
+    dialogoPasa: "¡Hasta la vista, baby! Sos el nivel 99 de los aduaneros.",
+    dialogoDetenido: "¡¿Me vas a retener mi caja sellada?! ¡¡¡KA... ME... HA... ME... HAAAAAAAA!!!",
+    pistaAnguloMin: 310, pistaAnguloMax: 340, pistaTexto: "Figuras de colección con declaración jurada en regla.",
+    esIlegal: false, veredictoTexto: "Mercancía coleccionable declarada correctamente. Falso positivo.",
+    zonas: [{ relX: -0.8, relY: -0.6, relW: 1.6, relH: 1.2, texto: "Juguetes y figuras de superhéroes correctamente declarados." }],
+    ofreceSoborno: false, montoSoborno: 0, tieneRetruque: false, retruqueTexto: "",
+    tipoAvatar: 5, pesoKg: "15.0",
+    anchoCaja: 75, altoCaja: 58, profCaja: 58,
+    colorCarton: [55, 70, 50], colorDetalle: [210, 180, 50],
+    vozBase: 400
+  }
+];
+// =============================================================================
+// 3B. DATOS DE DNI (uno por personaje, mismo índice que "personajes")
+// =============================================================================
+let datosDNI = [
+  { // 0 - KEVIN
+    nombre: "KEVIN\nFERNANDEZ", vencimiento: "21/11/1998", idNumber: "33.456.789",
+    dniPie: "DNI 33.456.789", sexo: "M", estadoCivil: "S", dibujarAvatar: dibujarKevinPixel
+  },
+  { // 1 - DANTE
+    nombre: "DANTE\nSAENZ VALIENTE", vencimiento: "03/05/2015", idNumber: "44.567.890",
+    dniPie: "DNI 44.567.890", sexo: "M", estadoCivil: "S", dibujarAvatar: dibujarTomasPixel
+  },
+  { // 2 - ANTONELLA
+    nombre: "ANTONELLA\nBAEZ", vencimiento: "09/12/2029", idNumber: "77.890.123",
+    dniPie: "DNI 77.890.123", sexo: "F", estadoCivil: "S", dibujarAvatar: dibujarMilagrosPixel
+  },
+  { // 3 - NORBERTA
+    nombre: "NORBERTA\nVARGAS", vencimiento: "14/10/2030", idNumber: "55.678.901",
+    dniPie: "DNI 55.678.901", sexo: "F", estadoCivil: "S", dibujarAvatar: dibujarRosaPixel
+  },
+  { // 4 - AURELIO
+    nombre: "AURELIO\nILUMINADO", vencimiento: "28/01/2042", idNumber: "66.789.012",
+    dniPie: "DNI 66.789.012", sexo: "M", estadoCivil: "S", dibujarAvatar: dibujarBalthazarPixel
+  },
+  { // 5 - OTAKU
+    nombre: "OTAKU\nWILKERSON", vencimiento: "17/08/2038", idNumber: "88.901.234",
+    dniPie: "DNI 88.901.234", sexo: "M", estadoCivil: "S", dibujarAvatar: dibujarMalcolmPixel
+  }
+];
+// =============================================================================
+// 4. ESTADO GLOBAL
+// =============================================================================
+let pantalla = "PORTADA";
+let charIndex = 0;
+let anguloCaja = 0;
+let aciertos = 0;
+let errores = 0;
+let sobornosAceptados = 0;
+let detencionesInjustas = 0;
+let decisionesDejarPasar = 0;
+let decisionesConfiscarDetener = 0;
+let finalActual = "";
+let finalRevelado = false;
+let framesEnCierre = 0;
+let sobornoOfrecido = false;
+let sobornoRechazadoUnaVez = false;
+let montoActualSoborno = 0;
+let textoVeredictoActual = "";
+// --- Sello animado de la pantalla de resultado (APROBADO/CONFISCADO/DETENIDO) ---
+let selloDecisionTexto = "";
+let selloDecisionColor = "#8c1f1f";
+let selloAnimInicio = 0;
+let selloImpactoSonado = false;
+// Guarda si la última decisión evaluada fue un acierto o un error, para
+// que el sello dispare un "sting" de sonido distinto en cada caso.
+let ultimaDecisionAcierto = true;
+let textoOfertaActual = "";
+let clicRegistrado = false;
+// -----------------------------------------------------------------------------
+// INTERACCIONES DE PORTADA
+// Cada pasajero tiene una reacción breve y diferente al recibir un click.
+// -----------------------------------------------------------------------------
+let reaccionPortada = Array(6).fill(null).map(() => ({ tipo: 'idle', hasta: 0, inicio: 0 }));
+const reaccionesPortada = [
+  { tipo: 'KEVIN', texto: 'Daaale gato, dejenme pasar, tanto se van a poner la gorra acá', color: '#e8b23d' },
+  { tipo: 'DANTE', texto: 'Por favor man, apurense que tengo al chofer en puerta chabon', color: '#8db7ff' },
+  { tipo: 'ANTONELLA', texto: 'Ay dios gor, tanto van a tardar, voy a llamar a papá asi los apura', color: '#ff9fcf' },
+  { tipo: 'NORBERTA', texto: 'Esto antes no pasaba, policia era la de antes querido...', color: '#d9c29b' },
+  { tipo: 'AURELIO', texto: 'Tengamos piedad y paciencia, dios tiene sus tiempos hermanos', color: '#c5a7ff' },
+  { tipo: 'OTAKU', texto: 'La policia tiene -100 de velocidad, son muy perezosos', color: '#7ee0a5' }
+];
+function activarReaccionPortada(id) {
+  if (id < 0 || id >= personajes.length) return;
+  const ahora = millis();
+  const p = personajes[id];
+  // Cada personaje tiene una animación distinta.
+  const animaciones = ['saludo', 'susto', 'pose', 'abuela', 'energia', 'anime'];
+  reaccionPortada[id] = {
+    tipo: animaciones[id],
+    hasta: ahora + 4200,
+    inicio: ahora
+  };
+  playSound('voice', { baseFreq: p.vozBase || 340 });
+  if (id === 0 || id === 2) playSound('money');
+  else if (id === 4) playSound('bell');
+  else playSound('lift');
+}
+function actualizarReaccionesPortada() {
+  for (let i = 0; i < reaccionPortada.length; i++) {
+    if (reaccionPortada[i] && reaccionPortada[i].hasta && millis() > reaccionPortada[i].hasta) {
+      reaccionPortada[i] = { tipo: 'idle', hasta: 0, inicio: 0 };
+    }
+  }
+}
+function dibujarReaccionPortada(id, x, y) {
+  const r = reaccionPortada[id];
+  if (!r || r.tipo === 'idle') return;
+  // Globo deliberadamente opaco y dibujado al final de la portada para que
+  // ningún sprite, cartel o cambio de estado de dibujo pueda taparlo.
+  const transcurrido = millis() - r.inicio;
+  if (transcurrido < 0 || transcurrido > 5000) return;
+  const gx = constrain(x, 105, width - 105);
+  const gy = max(105, y - 125);
+  const gw = 196;
+  const gh = 68;
+  push();
+  rectMode(CENTER);
+  textAlign(CENTER, CENTER);
+  // Sombra y cola.
+  noStroke();
+  fill(0, 0, 0, 180);
+  rect(gx + 3, gy + 3, gw, gh, 6);
+  triangle(gx - 10, gy + gh/2 - 1, gx + 10, gy + gh/2 - 1, x, y - 76);
+  // Globo principal: sin alpha para garantizar legibilidad.
+  fill('#151817');
+  stroke(reaccionesPortada[id].color);
+  strokeWeight(3);
+  rect(gx, gy, gw, gh, 6);
+  // Nombre.
+  noStroke();
+  fill('#e8dcbf');
+  textStyle(BOLD);
+  textSize(9);
+  text(personajes[id].nombre, gx, gy - gh/2 + 10);
+  // Texto con ajuste por ancho real, no por cantidad de caracteres.
+  fill('#fff4d6');
+  textStyle(NORMAL);
+  textSize(10);
+  const palabras = reaccionesPortada[id].texto.split(/\s+/);
+  const lineas = [];
+  let linea = '';
+  const anchoMax = gw - 18;
+  for (const palabra of palabras) {
+    const prueba = linea ? linea + ' ' + palabra : palabra;
+    if (textWidth(prueba) > anchoMax && linea) {
+      lineas.push(linea);
+      linea = palabra;
+    } else {
+      linea = prueba;
+    }
+  }
+  if (linea) lineas.push(linea);
+  const visibles = lineas.slice(0, 4);
+  const altoLinea = 11;
+  const inicioY = gy + 9 - ((visibles.length - 1) * altoLinea) / 2;
+  for (let j = 0; j < visibles.length; j++) {
+    text(visibles[j], gx, inicioY + j * altoLinea);
+  }
+  pop();
+}
+function obtenerHitPersonajePortada() {
+  if (pantalla !== 'PORTADA') return -1;
+  for (let i = 0; i < personajes.length; i++) {
+    const x = 83 + i * 105 + sin(frameCount * 0.020 + i * 1.7) * 3;
+    const y = 430 + sin(frameCount * 0.045 + i) * 2.5;
+    if (dist(mouseX, mouseY, x, y + 15) < 48) return i;
+  }
+  return -1;
+}
+let cajaX = 665;
+let cajaY = 280;
+let arrastrandoCaja = false;
+let dragOffsetX = 0;
+let dragOffsetY = 0;
+let charOffsetX = -300;
+let elevacionPaquete = 0;
+let textoTipeado = "";
+let indiceTipeado = 0;
+let timerTipeado = 0;
+let cigarrilloTomado = false;
+let intensidadPitada = 0;
+let humoParticulas = [];
+let sectorInspeccionado = -1;
+let dniOffsetX = -150;
+let dniSonidoDeslizado = false;
+let dniZoomAbierto = false;
+let zoomCerradoEsteClick = false; // ver setup(): evita reabrir el zoom con el
+                                   // mismo click que lo acaba de cerrar
+let vKeyLibre = true; // evita que el auto-repeat del teclado (tecla V mantenida)
+                       // dispare el toggle varias veces en una sola pulsación
+// Transición tipo persiana/roller shutter entre casos y pantallas.
+let persianaActiva = false;
+let persianaProgreso = 0;
+let persianaFase = 'CERRANDO';
+let persianaDestino = null;
+let persianaDestinoChar = null;
+// Cierre centralizado del modal de inspección (DNI o certificado/diploma).
+// Se llama desde mouse, touch y teclado para que el comportamiento sea
+// idéntico en los tres casos y funcione igual para ambos tipos de documento.
+function cerrarZoomSiEstaAbierto() {
+  if (dniZoomAbierto) {
+    dniZoomAbierto = false;
+    try { playSound('drop'); } catch (e) {}
+    return true; // el click/toque/tecla se "consume" cerrando el modal
+  }
+  return false;
+}
+// =============================================================================
+// 5. PRELOAD, SETUP Y EVENTOS
+// =============================================================================
+function setup() {
+  spritePersonajes = document.createElement('img');
+  spritePersonajes.onload = () => console.log("Imagen cargada con éxito");
+  spritePersonajes.onerror = () => spritePersonajes = null;
+  spritePersonajes.src = 'WhatsApp Image 2026-08-28 at 15.35.25.jpeg';
+  let canvas = createCanvas(800, 600);
+  textFont('Courier New');
+  canvas.elt.tabIndex = 0;
+  canvas.elt.focus();
+  canvas.elt.addEventListener('contextmenu', (e) => e.preventDefault());
+  // --- Cierre "a prueba de fallos" del DNI/diploma ---
+  // Estos listeners van directo sobre window, sin pasar por el sistema de
+  // eventos de p5 (mousePressed/keyPressed). Así, cerrar el documento
+  // funciona pase lo que pase con el foco del canvas o el embed del juego:
+  // cualquier click/toque en la pantalla, o la tecla B/Escape, lo cierran.
+  // zoomCerradoEsteClick avisa a mousePressed que este click YA se usó
+  // para cerrar, así no vuelve a interpretarse como un click para abrir
+  // (evita que se cierre y reabra en el mismo toque, p.ej. con el
+  // certificado de Balthazar, cuyo ícono en el mostrador queda más cerca
+  // del centro de la pantalla).
+  window.addEventListener('pointerdown', function () {
+    if (dniZoomAbierto) {
+      dniZoomAbierto = false;
+      zoomCerradoEsteClick = true;
+      try { playSound('drop'); } catch (e) {}
+    }
+  });
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'b' || e.key === 'B' || e.key === 'Escape') {
+      if (dniZoomAbierto) {
+        dniZoomAbierto = false;
+        try { playSound('drop'); } catch (err) {}
+      }
+    }
+  });
+}
+function keyPressed() {
+  initAudio();
+  if (persianaActiva) return false;
+  if (key === 'm' || key === 'M') {
+    alternarMusicaFondo();
+    return false;
+  }
+  if (key === 'f' || key === 'F' || key === 'c' || key === 'C') {
+    if (pantalla === "FASE1" || pantalla === "FASE2" || pantalla === "FASE2_OFERTA") {
+      cigarrilloTomado = !cigarrilloTomado;
+      playSound(cigarrilloTomado ? 'lift' : 'drop');
+      return false;
+    }
+  }
+  // === Tecla para ABRIR el DNI/diploma de cerca (solo abre, no cierra) ===
+  // vKeyLibre evita que mantener la tecla apretada (auto-repeat del
+  // navegador) repita la apertura/sonido varias veces en una sola pulsación.
+  if (key === 'v' || key === 'V') {
+    if (vKeyLibre) {
+      vKeyLibre = false;
+      if (!dniZoomAbierto && (pantalla === "FASE1" || pantalla === "FASE2" || pantalla === "FASE2_OFERTA")) {
+        let asentada = dniOffsetX > -3;
+        if (asentada) {
+          dniZoomAbierto = true;
+          playSound('dniLift');
+        }
+      }
+    }
+    return false;
+  }
+  // === Tecla dedicada para CERRAR el documento (DNI o diploma) ===
+  // Separada de V a propósito: usar la misma tecla para abrir y cerrar
+  // (toggle) daba problemas con el auto-repeat del teclado. B y ESC
+  // cierran el documento sin importar cómo se haya abierto.
+  if (key === 'b' || key === 'B' || keyCode === 27) {
+    if (cerrarZoomSiEstaAbierto()) return false;
+    if (keyCode === 27 && cigarrilloTomado) {
+      cigarrilloTomado = false;
+      playSound('drop');
+      return false;
+    }
+  }
+  if (pantalla === "FASE1") {
+    if (keyCode === LEFT_ARROW || keyCode === RIGHT_ARROW || keyCode === 32 || key === 'a' || key === 'd' || key === 'w') {
+      return false;
+    }
+  }
+  if (keyCode === ENTER) {
+    if (pantalla === "PORTADA") {
+      aciertos = 0; errores = 0; sobornosAceptados = 0; detencionesInjustas = 0; decisionesDejarPasar = 0; decisionesConfiscarDetener = 0; finalActual = ""; finalRevelado = false; framesEnCierre = 0; charIndex = 0;
+      cigarrilloTomado = false;
+      cambiarPantalla("INTRO");
+    } else if (pantalla === "INTRO") {
+      cambiarPantalla("FASE1");
+    } else if (pantalla === "RESULTADO") {
+      if (charIndex < personajes.length - 1) {
+        iniciarTransicionPersiana('FASE1', charIndex + 1);
+      } else {
+        iniciarTransicionPersiana('CIERRE');
+      }
+    }
+  }
+}
+function mousePressed() {
+  initAudio();
+  if (persianaActiva) return false;
+  // Este click ya fue usado por el listener de window para CERRAR el
+  // zoom (ver setup()); no lo proceses de nuevo o podría reabrirlo si
+  // coincide con la zona clickeable del documento en el mostrador.
+  if (zoomCerradoEsteClick) {
+    zoomCerradoEsteClick = false;
+    return false;
+  }
+  if (cerrarZoomSiEstaAbierto()) return false;
+  // En la portada, hacer click sobre cualquier pasajero dispara una
+  // reacción propia. El botón ENTER sigue funcionando normalmente.
+  if (pantalla === "PORTADA" && mouseButton !== RIGHT) {
+    const personajeClickeado = obtenerHitPersonajePortada();
+    if (personajeClickeado >= 0) {
+      activarReaccionPortada(personajeClickeado);
+      clicRegistrado = false;
+      return false;
+    }
+  }
+  if (mouseButton === RIGHT) {
+    if (cigarrilloTomado) {
+      cigarrilloTomado = false;
+      playSound('drop');
+    }
+    return false;
+  }
+  if (pantalla === "FASE1" || pantalla === "FASE2" || pantalla === "FASE2_OFERTA") {
+    let ceniceroAbsX = 345;
+    let ceniceroAbsY = 545;
+    let dCenicero = dist(mouseX, mouseY, ceniceroAbsX, ceniceroAbsY);
+    if (dCenicero < 50 && mouseButton === LEFT) {
+      cigarrilloTomado = !cigarrilloTomado;
+      playSound(cigarrilloTomado ? 'lift' : 'drop');
+      return false;
+    }
+    if (mouseButton === LEFT && !cigarrilloTomado) {
+      let rDNI = obtenerRectDNIEnMostrador();
+      let asentada = dniOffsetX > -3;
+      let dniAbsX = rDNI.x;
+      let dniAbsY = rDNI.y + 160;
+      if (asentada && mouseX >= dniAbsX && mouseX <= dniAbsX + rDNI.w &&
+          mouseY >= dniAbsY && mouseY <= dniAbsY + rDNI.h) {
+        dniZoomAbierto = true;
+        playSound('dniLift');
+        return false;
+      }
+    }
+  }
+  if (pantalla === "FASE1" && mouseButton === LEFT && !cigarrilloTomado) {
+    let dCaja = dist(mouseX, mouseY, cajaX, cajaY);
+    if (dCaja < 55) {
+      arrastrandoCaja = true;
+      dragOffsetX = mouseX - cajaX;
+      dragOffsetY = mouseY - cajaY;
+      playSound('lift');
+    }
+  }
+}
+// Réplica de mousePressed para dispositivos táctiles: garantiza que tocar
+// en cualquier parte de la pantalla (DNI o certificado/diploma) cierre el
+// modal igual que con el mouse, incluso si el navegador no mapea el touch
+// a un evento de mouse automáticamente.
+function touchStarted() {
+  mousePressed();
+  return false; // evita el scroll/zoom del navegador al tocar la pantalla
+}
+function mouseDragged() {
+  if (arrastrandoCaja) {
+    cajaX = constrain(mouseX - dragOffsetX, 350, 740);
+    cajaY = constrain(mouseY - dragOffsetY, 200, 360);
+  }
+}
+function mouseReleased() {
+  arrastrandoCaja = false;
+  clicRegistrado = true;
+}
+// Libera el seguro de la tecla V al soltarla, para que la próxima pulsación
+// real vuelva a contar como un solo toggle (abrir/cerrar).
+function keyReleased() {
+  if (key === 'v' || key === 'V') {
+    vKeyLibre = true;
+  }
+}
+function iniciarTransicionPersiana(destino, destinoChar = null) {
+  if (persianaActiva) return;
+  persianaActiva = true;
+  persianaProgreso = 0;
+  persianaFase = 'CERRANDO';
+  persianaDestino = destino;
+  persianaDestinoChar = destinoChar;
+  try { playSound('shutterClose'); } catch (e) {}
+}
+function actualizarTransicionPersiana() {
+  if (!persianaActiva) return;
+  const velocidad = 0.055;
+  if (persianaFase === 'CERRANDO') {
+    persianaProgreso += velocidad;
+    if (persianaProgreso >= 1) {
+      persianaProgreso = 1;
+      if (persianaDestinoChar !== null && persianaDestinoChar !== undefined) {
+        charIndex = persianaDestinoChar;
+      }
+      const destino = persianaDestino;
+      persianaDestino = null;
+      persianaDestinoChar = null;
+      persianaFase = 'ABRIENDO';
+      try { playSound('shutterOpen'); } catch (e) {}
+      if (destino) cambiarPantalla(destino);
+    }
+  } else {
+    persianaProgreso -= velocidad;
+    if (persianaProgreso <= 0) {
+      persianaProgreso = 0;
+      persianaActiva = false;
+      persianaFase = 'CERRANDO';
+    }
+  }
+}
+function dibujarTransicionPersiana() {
+  if (!persianaActiva) return;
+  const h = height * persianaProgreso;
+  // Cuerpo oscuro de la persiana.
+  noStroke();
+  fill('#0b0c0c');
+  rect(0, 0, width, h);
+  // Láminas horizontales metálicas, con un pequeño desnivel para que no se
+  // vea como un rectángulo plano sino como una persiana enrollable.
+  const paso = 17;
+  for (let y = 0; y < h + paso; y += paso) {
+    fill(y / paso % 2 === 0 ? '#252828' : '#171a1a');
+    rect(0, y, width, paso - 2);
+    stroke('#0c0e0e');
+    strokeWeight(1);
+    line(0, y + paso - 2, width, y + paso - 2);
+    noStroke();
+  }
+  // Cajón superior y tirador visual.
+  fill('#111313');
+  rect(0, max(0, h - 8), width, 8);
+  if (persianaFase === 'CERRANDO' && persianaProgreso > 0.88) {
+    fill('#c0b58e');
+    rect(width / 2 - 35, max(0, h - 5), 70, 5, 2);
+  }
+  // Pequeño oscurecimiento en los bordes para integrarla al juego.
+  fill(0, 0, 0, 55);
+  rect(0, 0, 8, h);
+  rect(width - 8, 0, 8, h);
+}
+function cambiarPantalla(nueva) {
+  pantalla = nueva;
+  sectorInspeccionado = -1;
+  if (nueva === "FASE1") {
+    anguloCaja = 0;
+    cajaX = 665;
+    cajaY = 280;
+    charOffsetX = -250;
+    textoTipeado = "";
+    indiceTipeado = 0;
+    cigarrilloTomado = false;
+    dniOffsetX = -150;
+    dniSonidoDeslizado = false;
+    dniZoomAbierto = false;
+    vKeyLibre = true;
+    let p = personajes[charIndex];
+    sobornoOfrecido = false;
+    sobornoRechazadoUnaVez = false;
+    montoActualSoborno = p.montoSoborno;
+    textoOfertaActual = "";
+    playSound('bell');
+    cambiarMusicaEscena('JUEGO');
+  } else if (nueva === "FASE2") {
+    // Sonido largo de encendido/barrido al entrar a la estación de rayos X.
+    playSound('scanStart');
+  } else if (nueva === "PORTADA") {
+    cambiarMusicaEscena('PORTADA');
+  } else if (nueva === "CIERRE") {
+    cambiarMusicaEscena('CIERRE');
+  }
+}
+function chequearControlesRotacion() {
+  actualizarDeslizamientoDNI();
+  if (pantalla === "FASE1") {
+    if (keyIsDown(65) || keyIsDown(LEFT_ARROW)) anguloCaja = (anguloCaja - 3 + 360) % 360;
+    if (keyIsDown(68) || keyIsDown(RIGHT_ARROW)) anguloCaja = (anguloCaja + 3) % 360;
+    if (keyIsDown(32) || keyIsDown(87) || arrastrandoCaja) {
+      if (elevacionPaquete === 0 && !arrastrandoCaja) playSound('lift');
+      elevacionPaquete = lerp(elevacionPaquete, 22, 0.2);
+    } else {
+      elevacionPaquete = lerp(elevacionPaquete, 0, 0.2);
+    }
+  }
+  if (cigarrilloTomado && (pantalla === "FASE1" || pantalla === "FASE2" || pantalla === "FASE2_OFERTA")) {
+    intensidadPitada = min(intensidadPitada + 0.05, 1.0);
+    if (frameCount % 4 === 0) {
+      generarBocanadaHumo(mouseX, mouseY);
+      if (frameCount % 12 === 0) playSound('puff');
+    }
+  }
+}
+// =============================================================================
+// 6. DRAW LOOP
+// =============================================================================
+function draw() {
+  background(10);
+  chequearControlesRotacion();
+  actualizarTransicionPersiana();
+  actualizarReaccionesPortada();
+  if (charOffsetX < 0) {
+    charOffsetX = lerp(charOffsetX, 0, 0.08);
+  }
+  let p = personajes[charIndex];
+  if (pantalla === "FASE1" && p.intro && indiceTipeado < p.intro.length) {
+    if (millis() - timerTipeado > 35) {
+      let letraTipeada = p.intro[indiceTipeado];
+      textoTipeado += letraTipeada;
+      indiceTipeado++;
+      timerTipeado = millis();
+      // Balbuceo tipo Animal Crossing: solo "habla" en letras/números,
+      // no en espacios ni signos de puntuación, con el tono propio
+      // del personaje que está hablando.
+      if (/[a-zA-ZÀ-ÿ0-9]/.test(letraTipeada)) {
+        playSound('voice', { baseFreq: p.vozBase || 340 });
+      }
+    }
+  }
+  push();
+  if (pantalla === "PORTADA") dibujarPortada();
+  else if (pantalla === "INTRO") dibujarIntro();
+  else if (pantalla === "FASE1") dibujarJuegoGeneral("FASE1");
+  else if (pantalla === "FASE2") dibujarJuegoGeneral("FASE2");
+  else if (pantalla === "FASE2_OFERTA") dibujarJuegoGeneral("FASE2_OFERTA");
+  else if (pantalla === "FASE3") dibujarJuegoGeneral("FASE3");
+  else if (pantalla === "RESULTADO") dibujarResultado();
+  else if (pantalla === "CIERRE") dibujarCierre();
+  pop();
+  // Medidor de reputación: visible durante todo el turno (no solo en el
+  // cierre), para que el jugador sepa en todo momento "por dónde va" y
+  // sienta el gancho de "una más y lo arreglo".
+  if (pantalla === "FASE1" || pantalla === "FASE2" || pantalla === "FASE2_OFERTA" ||
+      pantalla === "FASE3" || pantalla === "RESULTADO") {
+    dibujarMedidorReputacion();
+  }
+  if (cigarrilloTomado && (pantalla === "FASE1" || pantalla === "FASE2" || pantalla === "FASE2_OFERTA")) {
+    dibujarCigarrilloEnMano(mouseX, mouseY);
+  }
+  actualizarYRenderizarHumo();
+  dibujarZoomDNI();
+  dibujarEfectoVineta();
+  dibujarTransicionPersiana();
+  clicRegistrado = false;
+}
+// =============================================================================
+// 7. ESCENARIO Y DIBUJO DETALLADO
+// =============================================================================
+function dibujarJuegoGeneral(faseActual) {
+  let p = personajes[charIndex];
+  dibujarSectorFronteraExterior();
+  dibujarCabinaVentanilla(p);
+  dibujarEscritorioDocumentos(p, faseActual);
+}
+function dibujarSectorFronteraExterior() {
+  fc(PAL.bgExterior);
+  rect(0, 0, 800, 160);
+  fc(PAL.pisoParedExt);
+  rect(0, 70, 800, 90);
+  for (let lx = 120; lx <= 680; lx += 280) {
+    fc('#101214');
+    rect(lx, 10, 8, 110);
+    fc('#ffee99');
+    ellipse(lx + 4, 10, 14, 14);
+    noStroke();
+    fill(255, 238, 153, 15);
+    triangle(lx + 4, 10, lx - 40, 120, lx + 48, 120);
+  }
+  fc('#141719');
+  rect(360, 25, 80, 95);
+  fc('#f0a020');
+  rect(375, 35, 50, 30);
+  stroke('#0c0d0e');
+  strokeWeight(2);
+  for (let x = 0; x < 800; x += 32) {
+    fc((x / 32) % 2 === 0 ? '#9e851a' : '#1a1815');
+    quad(x, 105, x + 16, 105, x - 4, 135, x - 20, 135);
+  }
+  noStroke();
+  dibujarGuardiaPixel(260, 85);
+  dibujarGuardiaPixel(540, 85);
+  fc('#0a0a0b');
+  rect(0, 155, 800, 5);
+}
+function dibujarCabinaVentanilla(p) {
+  push();
+  translate(0, 160);
+  fc(PAL.paredCabina);
+  rect(0, 0, 300, 440);
+  fc('#1a140e');
+  rect(5, 5, 290, 255);
+  fc('#120e0a');
+  rect(12, 12, 276, 241);
+  fc('#222');
+  for (let py = 12; py < 45; py += 6) {
+    rect(12, py, 276, 4);
+  }
+  let breathY = sin(frameCount * 0.05) * 2;
+  dibujarPersonajePapersPlease(150 + charOffsetX, 140 + breathY, p.tipoAvatar);
+  if (p.intro && pantalla === "FASE1" && charOffsetX > -10) {
+    push();
+    translate(20, 10);
+    fc('#e5dec9');
+    sc(PAL.docBorde);
+    strokeWeight(2);
+    rect(0, 0, 260, 48, 2);
+    fill('#e5dec9');
+    noStroke();
+    triangle(120, 48, 135, 48, 125, 56);
+    fc(PAL.docTexto);
+    textSize(9);
+    textAlign(CENTER, CENTER);
+    textStyle(BOLD);
+    text('"' + textoTipeado + '"', 8, 2, 244, 44);
+    pop();
+  }
+  fc(PAL.mostradorSombra);
+  rect(0, 250, 300, 15);
+  fc(PAL.mostradorVerde);
+  rect(0, 265, 300, 175);
+  fc('#111811');
+  rect(15, 280, 50, 35, 3);
+  fc('#050805');
+  for (let rx = 20; rx <= 55; rx += 8) {
+    for (let ry = 285; ry <= 308; ry += 7) {
+      rect(rx, ry, 4, 3);
+    }
+  }
+  fc('#0f140f');
+  rect(130, 275, 155, 45, 3);
+  fc('#050f05');
+  rect(135, 280, 145, 35);
+  fc('#122b12');
+  rect(137, 282, 141, 31);
+  if (elevacionPaquete > 5) {
+    fc('#285428');
+    textSize(14);
+    textStyle(BOLD);
+    textAlign(CENTER, CENTER);
+    text("0.0 KG", 207, 297);
+  } else {
+    fc('#52e052');
+    textSize(14);
+    textStyle(BOLD);
+    textAlign(CENTER, CENTER);
+    text(p.pesoKg + " KG", 207, 297);
+  }
+  fc(PAL.docFondo);
+  sc(PAL.docBorde);
+  strokeWeight(1);
+  rect(20, 340, 110, 70);
+  noStroke();
+  dibujarDNIEnMostrador(p, charIndex);
+  fc('#0a0a0d');
+  rect(295, 0, 5, 440);
+  pop();
+}
+function dibujarEscritorioDocumentos(p, fase) {
+  push();
+  translate(300, 160);
+  fc(PAL.mesaBg);
+  rect(0, 0, 500, 440);
+  if (fase === "FASE1") {
+    dibujarDocumentoBase(15, 15, 200, 340, "REGLAS DE ADUANA");
+    fc(PAL.docTexto);
+    textSize(8.5);
+    textAlign(LEFT, TOP);
+    textStyle(NORMAL);
+    let textoReglas = "MINISTERIO DE CONTROL\n====================\n\nCONTROLES:\n• [FLECHAS]: Rotar caja.\n• [F / C]: Fumar (ON/OFF).\n• [V]: Inspeccionar DNI/diploma de cerca.\n• [B / ESC / CLICK]: Cerrar documento.\n• [M]: Silenciar/activar música.\n\nINSTRUCCIONES:\n1. Revise el DNI y el peso.\n2. Rote la caja buscando anomalías.\n3. Examine el interior con rayos X si lo desea.\n4. Cuidado con los sobornos.\n5. Apruebe, confisque o arreste según corresponda.";
+    text(textoReglas, 24, 48, 182, 280);
+    dibujarDocumentoBase(230, 15, 255, 260, "INSPECCIÓN DE PAQUETE");
+    push();
+    let localX = cajaX - 300;
+    let localY = cajaY - 160 + 26;
+    let factorElevacion = map(elevacionPaquete, 0, 22, 1, 0.6);
+    let opacidadSombra = map(elevacionPaquete, 0, 22, 110, 30);
+    noStroke();
+    fill(12, 10, 8, opacidadSombra * 0.4);
+    ellipse(localX, localY, (p.anchoCaja * 2.2) * factorElevacion, 24 * factorElevacion);
+    fill(5, 4, 3, opacidadSombra);
+    ellipse(localX, localY, (p.anchoCaja * 1.6) * factorElevacion, 14 * factorElevacion);
+    pop();
+    push();
+    translate(cajaX - 300, (cajaY - 160) - elevacionPaquete);
+    dibujarCaja3DRotativa(anguloCaja, p);
+    pop();
+    fc(PAL.docTexto);
+    textSize(9);
+    textAlign(CENTER, TOP);
+    textStyle(BOLD);
+    text("ORIENTACIÓN: " + Math.floor(anguloCaja) + "°", 357, 225);
+    let detectado = (anguloCaja >= p.pistaAnguloMin && anguloCaja <= p.pistaAnguloMax);
+    if (detectado) {
+      fc(PAL.selloRojo);
+      rect(240, 280, 235, 40, 2);
+      fc('#fff');
+      textSize(8);
+      textAlign(CENTER, CENTER);
+      text("ANOMALÍA: " + p.pistaTexto, 357, 300);
+    }
+    dibujarCenicero(15, 365);
+    if (dibujarBotonFicha(115, 370, 160, 42, "PASO DIRECTO", PAL.selloAmarillo, 300, 160)) {
+      evaluarDecision("DEJAR_PASAR");
+    }
+    if (dibujarBotonFicha(285, 370, 200, 42, "EXAMINAR INTERIOR", PAL.selloMorado, 300, 160)) {
+      cambiarPantalla("FASE2");
+    }
+  } else if (fase === "FASE2") {
+    dibujarDocumentoBase(15, 15, 460, 340, "ESTACIÓN ESCÁNER BAGGAGE X-RAY v4.2");
+    push();
+    translate(245, 140);
+    let wMon = 420;
+    let hMon = 200;
+    fc('#141718');
+    sc('#080a0a');
+    strokeWeight(3);
+    rect(-wMon / 2 - 12, -hMon / 2 - 14, wMon + 24, hMon + 28, 8);
+    fc('#010a04');
+    sc('#004411');
+    strokeWeight(2);
+    rect(-wMon / 2, -hMon / 2, wMon, hMon, 4);
+    stroke(0, 255, 65, 25);
+    strokeWeight(1);
+    for (let rx = -wMon / 2; rx <= wMon / 2; rx += 25) {
+      line(rx, -hMon / 2, rx, hMon / 2);
+    }
+    for (let ry = -hMon / 2; ry <= hMon / 2; ry += 20) {
+      line(-wMon / 2, ry, wMon / 2, ry);
+    }
+    let boxW = 280;
+    let boxH = 130;
+    stroke(p.esIlegal ? 'rgba(255, 59, 59, 0.4)' : 'rgba(107, 255, 184, 0.4)');
+    strokeWeight(2);
+    fill(p.esIlegal ? 'rgba(50, 10, 10, 0.3)' : 'rgba(10, 40, 20, 0.3)');
+    rect(-boxW / 2, -boxH / 2, boxW, boxH, 6);
+    for (let i = 0; i < p.zonas.length; i++) {
+      let zRel = p.zonas[i];
+      let zW = (wMon * 0.45) * zRel.relW;
+      let zH = (hMon * 0.45) * zRel.relH;
+      let zX = (wMon * 0.4) * zRel.relX;
+      let zY = (hMon * 0.35) * zRel.relY;
+      let absX = zX + 545;
+      let absY = zY + 300;
+      let hover = (mouseX >= absX && mouseX <= absX + zW &&
+                   mouseY >= absY && mouseY <= absY + zH);
+      if (hover && clicRegistrado) {
+        sectorInspeccionado = i;
+        playSound('scan');
+      }
+    }
+    let esMalo = p.esIlegal;
+    let colObj = esMalo ? '#ff3b3b' : '#6bffb8';
+    let colFill = esMalo ? 'rgba(255, 59, 59, 0.25)' : 'rgba(107, 255, 184, 0.15)';
+    // Contenido específico de cada caja: se dibuja solo después del escaneo.
+    if (sectorInspeccionado >= 0) {
+      dibujarContenidoRayosX(charIndex, esMalo ? '#ff3b3b' : '#6bffb8', esMalo ? 'rgba(255,59,59,.25)' : 'rgba(107,255,184,.15)');
+    }
+    if (sectorInspeccionado >= 0) {
+      if (esMalo) {
+        fc('#ff3b3b');
+        textSize(8);
+        textStyle(BOLD);
+        textAlign(LEFT, TOP);
+        text("DENSITY: SUSPECT / ANOMALOUS", -wMon / 2 + 8, -hMon / 2 + 8);
+        text("[!] ANOMALY DETECTED: ILLEGAL / CONTRABAND", -wMon / 2 + 8, -hMon / 2 + 18);
+        textAlign(RIGHT, TOP);
+        text("WARNING 80kV", wMon / 2 - 8, -hMon / 2 + 8);
+      } else {
+        fc('#6bffb8');
+        textSize(8);
+        textStyle(BOLD);
+        textAlign(LEFT, TOP);
+        text("DENSITY: NORMAL", -wMon / 2 + 8, -hMon / 2 + 8);
+        text("ORGANIC/INORGANIC PASSED", -wMon / 2 + 8, -hMon / 2 + 18);
+        textAlign(RIGHT, TOP);
+        text("MODE: X-RAY 80kV", wMon / 2 - 8, -hMon / 2 + 8);
+      }
+    } else {
+      if (frameCount % 40 < 25) {
+        fc('#00ff41');
+        textSize(9);
+        textStyle(BOLD);
+        textAlign(CENTER, CENTER);
+        text(">>> PRESIONE CLICK SOBRE LA CAJA PARA ESCANEAR RADIOGRAFÍA <<<", 0, 0);
+      }
+    }
+    let scanBarY = (frameCount * 2) % hMon - (hMon / 2);
+    stroke(esMalo && sectorInspeccionado >= 0 ? color(255, 59, 59, 80) : color(0, 255, 65, 40));
+    strokeWeight(2);
+    line(-wMon / 2, scanBarY, wMon / 2, scanBarY);
+    stroke(0, 10, 0, 120);
+    strokeWeight(1);
+    for (let scanY = -hMon / 2; scanY <= hMon / 2; scanY += 3) {
+      line(-wMon / 2, scanY, wMon / 2, scanY);
+    }
+    noStroke();
+    pop();
+    let zRel = (sectorInspeccionado >= 0 && sectorInspeccionado < p.zonas.length) ? p.zonas[sectorInspeccionado] : null;
+    let textoHallazgo = zRel ? zRel.texto : "Esperando selección de sector en monitor...";
+    let colorAlertaTerminal = esMalo ? '#ff3b3b' : '#6bffb8';
+    fc('#080f0a');
+    sc(zRel ? colorAlertaTerminal : '#224422');
+    strokeWeight(1.5);
+    rect(35, 255, 420, 36, 3);
+    noStroke();
+    fc(zRel ? colorAlertaTerminal : '#448844');
+    textSize(9);
+    textStyle(BOLD);
+    textAlign(LEFT, CENTER);
+    text("LECTURA: ", 45, 273);
+    fc(zRel ? (esMalo ? '#ff6666' : '#ffffff') : '#88aa88');
+    textStyle(NORMAL);
+    text(textoHallazgo, 105, 273);
+    dibujarCenicero(15, 365);
+    if (dibujarBotonFicha(180, 370, 280, 42, "CONTINUAR A OFERTAS ->", PAL.selloMorado, 300, 160)) {
+      cambiarPantalla("FASE2_OFERTA");
+    }
+  } else if (fase === "FASE2_OFERTA") {
+    dibujarDocumentoBase(15, 15, 460, 340, "DECLARACIÓN DE SOBORNO E INTERROGATORIO");
+    fc(PAL.docTexto);
+    textSize(10);
+    textAlign(LEFT, TOP);
+    if (p.ofreceSoborno) {
+      if (!sobornoOfrecido) {
+        text("El ciudadano realiza gestos sospechosos y busca llamar tu atención...", 35, 50, 420, 40);
+        if (dibujarBotonFicha(130, 110, 230, 42, "ESCUCHAR OFERTA", PAL.selloAmarillo, 300, 160)) {
+          sobornoOfrecido = true;
+          textoOfertaActual = p.dialogoOferta;
+          playSound('stamp');
+        }
+      } else {
+        fc(PAL.selloRojo);
+        textSize(11);
+        textStyle(BOLD);
+        text("OFERTA DETECTADA: $" + montoActualSoborno + " USD", 35, 45);
+        fc(PAL.docFondoSecundario);
+        sc(PAL.docBorde);
+        strokeWeight(1.5);
+        rect(35, 65, 420, 75, 4);
+        noStroke();
+        fc(PAL.docTexto);
+        textSize(10.5);
+        textStyle(BOLD);
+        text('"' + textoOfertaActual + '"', 48, 80, 395, 55);
+        if (dibujarBotonFicha(130, 160, 230, 38, "ACEPTAR DINERO", PAL.selloAmarillo, 300, 160)) {
+          sobornosAceptados++;
+          playSound('money');
+          evaluarDecision("DEJAR_PASAR", p.sobornoAceptadoTexto || "gracias loco");
+        }
+        if (!sobornoRechazadoUnaVez && p.tieneRetruque) {
+          if (dibujarBotonFicha(130, 210, 230, 38, "EXIGIR MÁS DINERO", PAL.selloRojo, 300, 160)) {
+            sobornoRechazadoUnaVez = true;
+            montoActualSoborno += 50;
+            textoOfertaActual = p.retruqueTexto;
+            playSound('typewriter');
+          }
+        }
+      }
+    } else {
+      text("Sin ofrecimientos de dinero ni arreglos irregulares registrados.", 35, 60, 420, 100);
+    }
+    dibujarCenicero(15, 365);
+    if (dibujarBotonFicha(200, 370, 260, 42, "PASAR A SENTENCIA ->", PAL.selloMorado, 300, 160)) {
+      cambiarPantalla("FASE3");
+    }
+  } else if (fase === "FASE3") {
+    dibujarDocumentoBase(30, 25, 440, 340, "PASAPORTE Y EXPEDIENTE");
+    fc(PAL.docTexto);
+    textSize(10);
+    textAlign(LEFT, TOP);
+    textStyle(BOLD);
+    text("CIUDADANO: " + p.nombre, 50, 55);
+    text("ALIAS: " + p.apodo, 50, 73);
+    textStyle(NORMAL);
+    textSize(9);
+    text("Declaración: " + p.intro, 50, 95, 400, 40);
+    fc(PAL.docFondoSecundario);
+    sc(PAL.docBorde);
+    strokeWeight(1.5);
+    rect(50, 145, 400, 190, 2);
+    noStroke();
+    fc(PAL.docTexto);
+    textSize(10);
+    textStyle(BOLD);
+    textAlign(CENTER, TOP);
+    text("APLIQUE EL SELLO CORRESPONDIENTE", 250, 155);
+    if (dibujarBotonSello(70, 185, 160, 48, "APROBADO", PAL.selloAmarillo, 300, 160)) {
+      evaluarDecision("DEJAR_PASAR");
+    }
+    if (dibujarBotonSello(270, 185, 160, 48, "CONFISCAR", PAL.selloMorado, 300, 160)) {
+      evaluarDecision("CONFISCAR");
+    }
+    if (dibujarBotonSello(160, 250, 180, 48, "ARRESTAR", PAL.selloRojo, 300, 160)) {
+      evaluarDecision("DETENER");
+    }
+  }
+  pop();
+}
+// =============================================================================
+// 8. CENICERO E INTERACCIÓN CON CIGARRILLO
+// =============================================================================
+function dibujarCenicero(x, y) {
+  push();
+  translate(x, y);
+  fc('#4a4e52');
+  sc('#111315');
+  strokeWeight(1.5);
+  ellipse(30, 20, 45, 25);
+  fc('#2d3033');
+  ellipse(30, 20, 33, 17);
+  if (!cigarrilloTomado) {
+    stroke('#000');
+    strokeWeight(1);
+    fc('#e6e1c4');
+    rect(28, 14, 18, 4);
+    fc('#b55d28');
+    rect(38, 14, 8, 4);
+    noStroke();
+    fc('#ff4500');
+    rect(26, 14, 2, 4);
+    if (frameCount % 4 === 0) {
+      humoParticulas.push({
+        x: 300 + x + 26 + random(-1, 1),
+        y: 160 + y + 14,
+        vx: random(-0.3, 0.3),
+        vy: random(-0.8, -1.4),
+        tam: random(3, 5),
+        alpha: 120
+      });
+    }
+  }
+  pop();
+}
+function dibujarCigarrilloEnMano(mx, my) {
+  push();
+  translate(mx, my);
+  rotate(-0.2);
+  stroke('#000');
+  strokeWeight(1);
+  fc('#e6e1c4');
+  rect(-15, -3, 24, 6);
+  fc('#b55d28');
+  rect(-25, -3, 10, 6);
+  intensidadPitada = max(0, intensidadPitada - 0.02);
+  let brilloRed = lerp(200, 255, intensidadPitada);
+  let brilloGreen = lerp(40, 160, intensidadPitada);
+  noStroke();
+  fill(brilloRed, brilloGreen, 0);
+  rect(9, -3, 4, 6);
+  if (intensidadPitada > 0.1) {
+    fill(255, 200, 50, intensidadPitada * 180);
+    ellipse(11, 0, 10 + intensidadPitada * 8, 10 + intensidadPitada * 8);
+  }
+  fc('#ffffff');
+  textSize(8);
+  textAlign(CENTER, TOP);
+  text("[F / C] Dejar", -5, 12);
+  pop();
+}
+function generarBocanadaHumo(mx, my) {
+  for (let i = 0; i < 6; i++) {
+    humoParticulas.push({
+      x: mx + random(-4, 4),
+      y: my + random(-4, 4),
+      vx: random(-1.2, 1.2),
+      vy: random(-1.5, -2.5),
+      tam: random(8, 14),
+      alpha: 200
+    });
+  }
+}
+function actualizarYRenderizarHumo() {
+  noStroke();
+  for (let i = humoParticulas.length - 1; i >= 0; i--) {
+    let p = humoParticulas[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.tam += 0.25;
+    p.alpha -= 1.8;
+    fill(210, 210, 215, p.alpha);
+    ellipse(p.x, p.y, p.tam, p.tam * 0.8);
+    if (p.alpha <= 0) {
+      humoParticulas.splice(i, 1);
+    }
+  }
+}
+// =============================================================================
+// 9. MOTOR DE ROTACIÓN TRIDIMENSIONAL
+// =============================================================================
+function proyectar4Puntos(uMin, vMin, uMax, vMax, p0, p1, p2, p3) {
+  let pA = { x: lerp(p0.x, p1.x, uMin), y: lerp(p0.y, p1.y, uMin) };
+  let pB = { x: lerp(p0.x, p1.x, uMax), y: lerp(p0.y, p1.y, uMax) };
+  let pD = { x: lerp(p3.x, p2.x, uMin), y: lerp(p3.y, p2.y, uMin) };
+  let pC = { x: lerp(p3.x, p2.x, uMax), y: lerp(p3.y, p2.y, uMax) };
+  return [
+    { x: lerp(pA.x, pD.x, vMin), y: lerp(pA.y, pD.y, vMin) },
+    { x: lerp(pB.x, pC.x, vMin), y: lerp(pB.y, pC.y, vMin) },
+    { x: lerp(pB.x, pC.x, vMax), y: lerp(pB.y, pC.y, vMax) },
+    { x: lerp(pA.x, pD.x, vMax), y: lerp(pA.y, pD.y, vMax) }
+  ];
+}
+function dibujarCaja3DRotativa(angDeg, pObj) {
+  let radY = radians(angDeg);
+  let radX = radians(22);
+  let W = pObj.anchoCaja;
+  let H = pObj.altoCaja;
+  let D = pObj.profCaja;
+  let verticeLocal = [
+    {x: -W, y: -H, z: -D}, {x: W, y: -H, z: -D},
+    {x: W, y: H, z: -D},  {x: -W, y: H, z: -D},
+    {x: -W, y: -H, z: D},  {x: W, y: -H, z: D},
+    {x: W, y: H, z: D},   {x: -W, y: H, z: D}
+  ];
+  let proj = verticeLocal.map(v => {
+    let x1 = v.x * cos(radY) + v.z * sin(radY);
+    let y1 = v.y;
+    let z1 = -v.x * sin(radY) + v.z * cos(radY);
+    let x2 = x1;
+    let y2 = y1 * cos(radX) - z1 * sin(radX);
+    let z2 = y1 * sin(radX) + z1 * cos(radX);
+    return { x: x2, y: y2, z: z2 };
+  });
+  let caras = [
+    { indices: [0, 1, 2, 3], norm: {x: 0, y: 0, z: -1}, tipo: 'POSTERIOR' },
+    { indices: [5, 4, 7, 6], norm: {x: 0, y: 0, z: 1},  tipo: 'FRONTAL' },
+    { indices: [4, 0, 3, 7], norm: {x: -1, y: 0, z: 0}, tipo: 'IZQUIERDA' },
+    { indices: [1, 5, 6, 2], norm: {x: 1, y: 0, z: 0},  tipo: 'DERECHA' },
+    { indices: [4, 5, 1, 0], norm: {x: 0, y: -1, z: 0}, tipo: 'SUPERIOR' },
+    { indices: [3, 2, 6, 7], norm: {x: 0, y: 1, z: 0},  tipo: 'INFERIOR' }
+  ];
+  let luzDir = {x: -0.5, y: -0.8, z: 0.3};
+  caras.forEach(c => {
+    let nx1 = c.norm.x * cos(radY) + c.norm.z * sin(radY);
+    let ny1 = c.norm.y;
+    let nz1 = -c.norm.x * sin(radY) + c.norm.z * cos(radY);
+    let nx2 = nx1;
+    let ny2 = ny1 * cos(radX) - nz1 * sin(radX);
+    let nz2 = ny1 * sin(radX) + nz1 * cos(radX);
+    c.nzCalculada = nz2;
+    let sumZ = 0;
+    c.indices.forEach(idx => sumZ += proj[idx].z);
+    c.zMedia = sumZ / 4;
+    let iluminacionDot = nx2 * luzDir.x + ny2 * luzDir.y + nz2 * luzDir.z;
+    c.brillo = map(iluminacionDot, -1, 1, 0.45, 1.1);
+  });
+  caras.sort((a, b) => a.zMedia - b.zMedia);
+  let cBase = pObj.colorCarton;
+  let cDet = pObj.colorDetalle;
+  caras.forEach(c => {
+    if (c.nzCalculada > 0.08) {
+      let p = c.indices.map(i => proj[i]);
+      push();
+      stroke(PAL.docBorde);
+      strokeWeight(1.5);
+      let r = constrain(cBase[0] * c.brillo, 10, 255);
+      let g = constrain(cBase[1] * c.brillo, 10, 255);
+      let b = constrain(cBase[2] * c.brillo, 10, 255);
+      fill(r, g, b);
+      quad(p[0].x, p[0].y, p[1].x, p[1].y, p[2].x, p[2].y, p[3].x, p[3].y);
+      if (c.tipo === 'SUPERIOR' || c.tipo === 'FRONTAL') {
+        fill(constrain(cBase[0] * 1.2 * c.brillo, 0, 255),
+             constrain(cBase[1] * 1.2 * c.brillo, 0, 255),
+             constrain(cBase[2] * 1.2 * c.brillo, 0, 255), 200);
+        noStroke();
+        beginShape();
+        vertex(lerp(p[0].x, p[1].x, 0.42), lerp(p[0].y, p[1].y, 0.42));
+        vertex(lerp(p[0].x, p[1].x, 0.58), lerp(p[0].y, p[1].y, 0.58));
+        vertex(lerp(p[3].x, p[2].x, 0.58), lerp(p[3].y, p[2].y, 0.58));
+        vertex(lerp(p[3].x, p[2].x, 0.42), lerp(p[3].y, p[2].y, 0.42));
+        endShape(CLOSE);
+      }
+      if (c.tipo === 'FRONTAL') {
+        let qSello = proyectar4Puntos(0.38, 0.35, 0.62, 0.65, p[0], p[1], p[2], p[3]);
+        fill(cDet[0] * c.brillo, cDet[1] * c.brillo, cDet[2] * c.brillo);
+        stroke(20);
+        strokeWeight(1);
+        quad(qSello[0].x, qSello[0].y, qSello[1].x, qSello[1].y, qSello[2].x, qSello[2].y, qSello[3].x, qSello[3].y);
+        let qLinea = proyectar4Puntos(0.40, 0.46, 0.60, 0.54, p[0], p[1], p[2], p[3]);
+        fill(240 * c.brillo);
+        noStroke();
+        quad(qLinea[0].x, qLinea[0].y, qLinea[1].x, qLinea[1].y, qLinea[2].x, qLinea[2].y, qLinea[3].x, qLinea[3].y);
+      }
+      if (c.tipo === 'DERECHA') {
+        let qEtiq = proyectar4Puntos(0.18, 0.22, 0.82, 0.78, p[0], p[1], p[2], p[3]);
+        fill(225 * c.brillo, 220 * c.brillo, 205 * c.brillo);
+        stroke(40);
+        strokeWeight(1);
+        quad(qEtiq[0].x, qEtiq[0].y, qEtiq[1].x, qEtiq[1].y, qEtiq[2].x, qEtiq[2].y, qEtiq[3].x, qEtiq[3].y);
+        for (let bIndex = 0.28; bIndex <= 0.72; bIndex += 0.08) {
+          let barLine = proyectar4Puntos(bIndex, 0.45, bIndex + 0.035, 0.72, p[0], p[1], p[2], p[3]);
+          fill(20);
+          noStroke();
+          quad(barLine[0].x, barLine[0].y, barLine[1].x, barLine[1].y, barLine[2].x, barLine[2].y, barLine[3].x, barLine[3].y);
+        }
+      }
+      if (c.tipo === 'IZQUIERDA') {
+        let qSticker = proyectar4Puntos(0.20, 0.28, 0.80, 0.72, p[0], p[1], p[2], p[3]);
+        fill(cDet[0] * c.brillo, cDet[1] * c.brillo, cDet[2] * c.brillo);
+        stroke(30);
+        strokeWeight(1);
+        quad(qSticker[0].x, qSticker[0].y, qSticker[1].x, qSticker[1].y, qSticker[2].x, qSticker[2].y, qSticker[3].x, qSticker[3].y);
+        let qCopaSuperior = proyectar4Puntos(0.38, 0.38, 0.62, 0.52, p[0], p[1], p[2], p[3]);
+        let qCopaBase = proyectar4Puntos(0.44, 0.52, 0.56, 0.64, p[0], p[1], p[2], p[3]);
+        fill(255 * c.brillo);
+        noStroke();
+        quad(qCopaSuperior[0].x, qCopaSuperior[0].y, qCopaSuperior[1].x, qCopaSuperior[1].y, qCopaSuperior[2].x, qCopaSuperior[2].y, qCopaSuperior[3].x, qCopaSuperior[3].y);
+        quad(qCopaBase[0].x, qCopaBase[0].y, qCopaBase[1].x, qCopaBase[1].y, qCopaBase[2].x, qCopaBase[2].y, qCopaBase[3].x, qCopaBase[3].y);
+      }
+      pop();
+    }
+  });
+}
+// =============================================================================
+// 10. RECONSTRUCCIÓN VECTORIAL Y RENDER DE PERSONAJES
+// =============================================================================
+function drawCharacter3(cx, cy) {
+  push();
+  translate(cx, cy);
+  rectMode(CORNER);
+  fill(248, 248, 248);
+  beginShape();
+  vertex(-85, 20);
+  vertex(-95, 90);
+  vertex(-80, 140);
+  vertex(-88, 200);
+  vertex(88, 200);
+  vertex(80, 140);
+  vertex(95, 90);
+  vertex(85, 20);
+  vertex(55, 0);
+  vertex(-55, 0);
+  endShape(CLOSE);
+  fill(235, 235, 235);
+  beginShape();
+  vertex(-22, 0);
+  bezierVertex(-22, 14);
+  bezierVertex(22, 14);
+  bezierVertex(22, 0);
+  vertex(22, 8);
+  bezierVertex(22, 20);
+  bezierVertex(-22, 20);
+  bezierVertex(-22, 8);
+  endShape(CLOSE);
+  fill(225, 90, 110);
+  beginShape();
+  vertex(-25, 68);
+  vertex(-25, 58);
+  vertex(-18, 50);
+  vertex(-10, 58);
+  vertex(-2, 50);
+  vertex(5, 58);
+  vertex(5, 68);
+  vertex(-10, 83);
+  endShape(CLOSE);
+  fill(235, 200, 170);
+  rect(-28, -30, 56, 30);
+  fill(240, 205, 175);
+  beginShape();
+  vertex(-52, -140);
+  vertex(-52, -55);
+  vertex(-40, -30);
+  vertex(40, -30);
+  vertex(52, -55);
+  vertex(52, -140);
+  vertex(28, -170);
+  vertex(-28, -170);
+  endShape(CLOSE);
+  fill(235, 195, 165);
+  ellipse(-55, -90, 16, 24);
+  ellipse(55, -90, 16, 24);
+  noFill();
+  stroke(220, 200, 150);
+  strokeWeight(3);
+  ellipse(-55, -80, 13, 15);
+  ellipse(55, -80, 13, 15);
+  noStroke();
+  fill(240, 160, 150);
+  ellipse(-38, -78, 16, 10);
+  ellipse(38, -78, 16, 10);
+  fill(110, 80, 45);
+  beginShape();
+  vertex(-38, -113);
+  vertex(-18, -117);
+  vertex(-18, -112);
+  vertex(-38, -109);
+  endShape(CLOSE);
+  beginShape();
+  vertex(18, -117);
+  vertex(38, -113);
+  vertex(38, -109);
+  vertex(18, -112);
+  endShape(CLOSE);
+  fill(40);
+  rect(-33, -102, 15, 6);
+  rect(18, -102, 15, 6);
+  fill(20);
+  triangle(-33, -102, -39, -108, -33, -107);
+  triangle(-25, -102, -22, -109, -27, -106);
+  triangle(33, -102, 39, -108, 33, -107);
+  triangle(25, -102, 22, -109, 27, -106);
+  fill(215, 175, 145);
+  rect(-5, -87, 10, 5);
+  fill(200, 60, 70);
+  beginShape();
+  vertex(-15, -68);
+  bezierVertex(-8, -63);
+  bezierVertex(8, -63);
+  bezierVertex(15, -68);
+  bezierVertex(8, -71);
+  bezierVertex(-8, -71);
+  bezierVertex(-15, -68);
+  endShape(CLOSE);
+  fill(235, 205, 130);
+  beginShape();
+  vertex(-50, -145);
+  bezierVertex(-72, -130);
+  bezierVertex(-80, -90);
+  bezierVertex(-72, -40);
+  bezierVertex(-68, -15);
+  bezierVertex(-58, 5);
+  bezierVertex(-52, 20);
+  vertex(-38, 15);
+  bezierVertex(-46, -5);
+  bezierVertex(-52, -25);
+  bezierVertex(-50, -55);
+  bezierVertex(-48, -95);
+  bezierVertex(-42, -130);
+  bezierVertex(-30, -150);
+  bezierVertex(0, -165);
+  bezierVertex(30, -150);
+  bezierVertex(30, -150);
+  bezierVertex(42, -130);
+  bezierVertex(48, -95);
+  bezierVertex(50, -55);
+  bezierVertex(52, -25);
+  bezierVertex(46, -5);
+  bezierVertex(38, 15);
+  vertex(52, 20);
+  bezierVertex(58, 5);
+  bezierVertex(68, -15);
+  bezierVertex(72, -40);
+  bezierVertex(80, -90);
+  bezierVertex(72, -130);
+  bezierVertex(50, -145);
+  bezierVertex(30, -158);
+  bezierVertex(-30, -158);
+  bezierVertex(-50, -145);
+  endShape(CLOSE);
+  fill(245, 218, 145);
+  beginShape();
+  vertex(45, -135);
+  bezierVertex(58, -110);
+  bezierVertex(62, -70);
+  bezierVertex(58, -20);
+  bezierVertex(56, 0);
+  bezierVertex(52, 15);
+  bezierVertex(48, 25);
+  vertex(36, 20);
+  bezierVertex(42, 5);
+  bezierVertex(46, -15);
+  bezierVertex(46, -45);
+  bezierVertex(46, -85);
+  bezierVertex(42, -115);
+  bezierVertex(32, -140);
+  endShape(CLOSE);
+  beginShape();
+  vertex(-45, -135);
+  bezierVertex(-58, -110);
+  bezierVertex(-62, -70);
+  bezierVertex(-58, -20);
+  bezierVertex(-56, 0);
+  bezierVertex(-52, 15);
+  bezierVertex(-48, 25);
+  vertex(-36, 20);
+  bezierVertex(-42, 5);
+  bezierVertex(-46, -15);
+  bezierVertex(-46, -45);
+  bezierVertex(-46, -85);
+  bezierVertex(-42, -115);
+  bezierVertex(-32, -140);
+  endShape(CLOSE);
+  fill(235, 205, 130);
+  beginShape();
+  vertex(-52, -140);
+  bezierVertex(-55, -175);
+  bezierVertex(-28, -197);
+  bezierVertex(0, -197);
+  bezierVertex(28, -197);
+  bezierVertex(55, -175);
+  bezierVertex(52, -140);
+  bezierVertex(28, -150);
+  bezierVertex(-28, -150);
+  bezierVertex(-52, -140);
+  endShape(CLOSE);
+  fill(245, 218, 145);
+  beginShape();
+  vertex(-26, -148);
+  bezierVertex(-16, -138);
+  bezierVertex(-6, -140);
+  bezierVertex(-1, -149);
+  bezierVertex(-9, -152);
+  bezierVertex(-19, -152);
+  bezierVertex(-26, -148);
+  endShape(CLOSE);
+  beginShape();
+  vertex(1, -149);
+  bezierVertex(6, -140);
+  bezierVertex(16, -138);
+  bezierVertex(26, -148);
+  bezierVertex(19, -152);
+  bezierVertex(9, -152);
+  bezierVertex(1, -149);
+  endShape(CLOSE);
+  fill(235, 165, 190);
+  beginShape();
+  vertex(-50, -152);
+  bezierVertex(-52, -178);
+  bezierVertex(-25, -188);
+  bezierVertex(0, -188);
+  bezierVertex(25, -188);
+  bezierVertex(52, -178);
+  bezierVertex(50, -152);
+  vertex(40, -152);
+  bezierVertex(40, -172);
+  bezierVertex(20, -179);
+  bezierVertex(0, -179);
+  bezierVertex(-20, -179);
+  bezierVertex(-40, -172);
+  bezierVertex(-40, -152);
+  endShape(CLOSE);
+  pop();
+}
+function drawCharacter4(cx, cy) {
+  push();
+  translate(cx, cy);
+  fill(45, 20, 25);
+  beginShape();
+  vertex(-100, 20);
+  vertex(-100, 200);
+  vertex(100, 200);
+  vertex(100, 20);
+  vertex(60, -10);
+  vertex(-60, -10);
+  endShape(CLOSE);
+  fill(35, 14, 18);
+  rect(-70, 40, 10, 150);
+  rect(55, 40, 10, 150);
+  noFill();
+  stroke(210, 175, 90);
+  strokeWeight(4);
+  beginShape();
+  vertex(-45, 5);
+  vertex(-38, 22);
+  vertex(-28, 40);
+  vertex(-15, 55);
+  vertex(0, 68);
+  vertex(15, 55);
+  vertex(28, 40);
+  vertex(38, 22);
+  vertex(45, 5);
+  endShape();
+  noStroke();
+  fill(215, 180, 95);
+  ellipse(-42, 10, 9, 12);
+  ellipse(-33, 28, 9, 12);
+  ellipse(-22, 45, 9, 12);
+  ellipse(-10, 58, 9, 12);
+  ellipse(10, 58, 9, 12);
+  ellipse(22, 45, 9, 12);
+  ellipse(33, 28, 9, 12);
+  ellipse(42, 10, 9, 12);
+  fill(210, 175, 90);
+  ellipse(0, 82, 34, 34);
+  fill(45, 20, 25);
+  ellipse(0, 82, 26, 26);
+  fill(215, 180, 95);
+  triangle(0, 70, -10, 88, 10, 88);
+  triangle(0, 94, -10, 76, 10, 76);
+  fill(45, 18, 22);
+  beginShape();
+  vertex(-65, 40);
+  vertex(-72, -60);
+  vertex(-68, -110);
+  vertex(-45, -155);
+  vertex(0, -178);
+  vertex(45, -155);
+  vertex(68, -110);
+  vertex(72, -60);
+  vertex(65, 40);
+  endShape(CLOSE);
+  fill(0);
+  beginShape();
+  vertex(-46, 5);
+  vertex(-52, -60);
+  vertex(-46, -105);
+  vertex(-26, -138);
+  vertex(0, -148);
+  vertex(26, -138);
+  vertex(46, -105);
+  vertex(52, -60);
+  vertex(46, 5);
+  endShape(CLOSE);
+  pop();
+}
+function drawCharacter6(cx, cy) {
+  push();
+  translate(cx, cy);
+  rectMode(CORNER);
+  // === REMERA VERDE (torso) ===
+  fill(140, 195, 150);
+  beginShape();
+  vertex(-100, 20);
+  vertex(-100, 200);
+  vertex(100, 200);
+  vertex(100, 20);
+  vertex(60, 0);
+  vertex(-60, 0);
+  endShape(CLOSE);
+  fill(125, 180, 135);
+  beginShape();
+  vertex(-22, 0);
+  vertex(-14, 14);
+  vertex(14, 14);
+  vertex(22, 0);
+  vertex(18, 10);
+  vertex(-18, 10);
+  endShape(CLOSE);
+  // === ESTAMPA (carita + mechón Goku, conectado directo a la cabeza/cuello) ===
+  fill(20, 20, 22);
+  beginShape();
+  vertex(-13, 78);
+  vertex(-9, 60);
+  vertex(-5, 72);
+  vertex(-2, 52);
+  vertex(2, 72);
+  vertex(5, 55);
+  vertex(9, 72);
+  vertex(13, 58);
+  vertex(12, 80);
+  endShape(CLOSE);
+  fill(235, 195, 165);
+  beginShape();
+  vertex(-11, 80);
+  vertex(-11, 100);
+  vertex(11, 100);
+  vertex(11, 80);
+  endShape(CLOSE);
+  fill(30);
+  rect(-8, 91, 5, 3);
+  rect(3, 91, 5, 3);
+  // === CUELLO (piel) ===
+  fill(230, 190, 160);
+  rect(-28, -30, 56, 30);
+  // === CABEZA ===
+  fill(235, 195, 165);
+  beginShape();
+  vertex(-52, -140);
+  vertex(-52, -55);
+  vertex(-40, -30);
+  vertex(40, -30);
+  vertex(52, -55);
+  vertex(52, -140);
+  vertex(28, -170);
+  vertex(-28, -170);
+  endShape(CLOSE);
+  fill(230, 185, 155);
+  ellipse(-55, -90, 16, 24);
+  ellipse(55, -90, 16, 24);
+  fill(30, 25, 22);
+  rect(-38, -113, 22, 5);
+  rect(16, -113, 22, 5);
+  noFill();
+  stroke(30, 25, 22);
+  strokeWeight(4);
+  ellipse(-27, -100, 34, 34);
+  ellipse(27, -100, 34, 34);
+  line(-10, -100, 10, -100);
+  line(-44, -100, -58, -104);
+  line(44, -100, 58, -104);
+  noStroke();
+  fill(35);
+  rect(-32, -102, 10, 6);
+  rect(22, -102, 10, 6);
+  fill(210, 170, 140);
+  rect(-5, -85, 10, 5);
+  fill(150, 95, 85);
+  rect(-14, -66, 28, 5);
+  // === PELO "DE NERD" (casquete prolijo, corto, con raya al costado) ===
+  fill(35, 25, 20);
+  beginShape();
+  vertex(-52, -128);
+  vertex(-52, -150);
+  vertex(-40, -168);
+  vertex(-15, -178);
+  vertex(15, -178);
+  vertex(40, -168);
+  vertex(52, -150);
+  vertex(52, -128);
+  vertex(30, -138);
+  vertex(-30, -138);
+  endShape(CLOSE);
+  // raya al costado (mechón levantado, marca la división)
+  fill(45, 33, 26);
+  beginShape();
+  vertex(-30, -170);
+  vertex(-15, -178);
+  vertex(-8, -172);
+  vertex(-22, -162);
+  endShape(CLOSE);
+  pop();
+}
+function drawCharacterAbuela(cx, cy) {
+  push();
+  translate(cx, cy);
+  rectMode(CORNER);
+  // === BLUSA FLOREADA (torso) ===
+  fill(238, 225, 215);
+  beginShape();
+  vertex(-100, 20);
+  vertex(-100, 200);
+  vertex(100, 200);
+  vertex(100, 20);
+  vertex(60, 0);
+  vertex(-60, 0);
+  endShape(CLOSE);
+  fill(225, 210, 198);
+  beginShape();
+  vertex(-24, 0);
+  vertex(-16, 16);
+  vertex(16, 16);
+  vertex(24, 0);
+  vertex(18, 10);
+  vertex(-18, 10);
+  endShape(CLOSE);
+  // === ESTAMPADO FLORAL: repartido por toda la blusa ===
+  dibujarFlorcitaAbuela(-70, 45);
+  dibujarFlorcitaAbuela(-30, 55);
+  dibujarFlorcitaAbuela(15, 48);
+  dibujarFlorcitaAbuela(60, 58);
+  dibujarFlorcitaAbuela(85, 80);
+  dibujarFlorcitaAbuela(-85, 85);
+  dibujarFlorcitaAbuela(-45, 95);
+  dibujarFlorcitaAbuela(5, 100);
+  dibujarFlorcitaAbuela(45, 105);
+  dibujarFlorcitaAbuela(-70, 135);
+  dibujarFlorcitaAbuela(-20, 140);
+  dibujarFlorcitaAbuela(25, 130);
+  dibujarFlorcitaAbuela(70, 145);
+  dibujarFlorcitaAbuela(-50, 175);
+  dibujarFlorcitaAbuela(0, 180);
+  dibujarFlorcitaAbuela(40, 170);
+  dibujarFlorcitaAbuela(80, 185);
+  dibujarFlorcitaAbuela(-85, 190);
+  // === COLLAR DE PERLAS: cae en "V" desde el cuello ===
+  dibujarCollarPerlasAbuela(0, -2);
+  // === CUELLO (piel) ===
+  fill(225, 195, 175);
+  rect(-26, -30, 52, 30);
+  // === CABEZA ===
+  fill(230, 200, 180);
+  beginShape();
+  vertex(-50, -138);
+  vertex(-50, -55);
+  vertex(-38, -30);
+  vertex(38, -30);
+  vertex(50, -55);
+  vertex(50, -138);
+  vertex(26, -166);
+  vertex(-26, -166);
+  endShape(CLOSE);
+  fill(222, 190, 170);
+  ellipse(-53, -88, 15, 22);
+  ellipse(53, -88, 15, 22);
+  stroke(200, 165, 145);
+  strokeWeight(1.5);
+  noFill();
+  arc(-30, -70, 18, 14, PI * 0.1, PI * 0.9);
+  arc(30, -70, 18, 14, PI * 0.1, PI * 0.9);
+  line(-20, -128, 20, -128);
+  noStroke();
+  fill(200, 200, 200);
+  rect(-34, -108, 20, 5);
+  rect(14, -108, 20, 5);
+  stroke(40);
+  strokeWeight(3);
+  noFill();
+  arc(-24, -96, 16, 12, PI * 0.15, PI * 0.85);
+  arc(24, -96, 16, 12, PI * 0.15, PI * 0.85);
+  noStroke();
+  fill(205, 165, 140);
+  rect(-4, -82, 8, 5);
+  stroke(150, 90, 85);
+  strokeWeight(3);
+  noFill();
+  arc(0, -66, 26, 14, 0, PI);
+  noStroke();
+  // === ANTEOJOS REDONDOS ===
+  noFill();
+  stroke(60, 55, 50);
+  strokeWeight(2.5);
+  ellipse(-24, -96, 26, 24);
+  ellipse(24, -96, 26, 24);
+  line(-11, -96, 11, -96);
+  line(-37, -94, -47, -90);
+  line(37, -94, 47, -90);
+  noStroke();
+  // === PELO CANOSO DE RULOS (con volumen real) ===
+  dibujarPeloVoluminosoAbuela();
+  pop();
+}
+// Collar que "cae" del cuello en forma de V, con la parte más baja al centro.
+function dibujarCollarPerlasAbuela(cx, cy) {
+  push();
+  translate(cx, cy);
+  for (let i = -4; i <= 4; i++) {
+    let t = i / 4;
+    let sag = (1 - t * t) * 14;
+    let px = i * 9;
+    let py = sag;
+    fill(215, 195, 180, 90);
+    ellipse(px + 1, py + 2, 9, 9);
+    fill(250, 248, 240);
+    ellipse(px, py, 9, 9);
+    fill(255, 255, 255, 200);
+    ellipse(px - 2, py - 2, 3, 3);
+  }
+  pop();
+}
+// Florcita simple de 5 pétalos + centro.
+function dibujarFlorcitaAbuela(x, y) {
+  push();
+  translate(x, y);
+  fill(210, 140, 150);
+  for (let i = 0; i < 5; i++) {
+    let ang = i * TWO_PI / 5;
+    ellipse(cos(ang) * 5, sin(ang) * 5, 6, 6);
+  }
+  fill(235, 200, 90);
+  ellipse(0, 0, 5, 5);
+  pop();
+}
+// === SISTEMA DE PELO CON VOLUMEN ===
+// 3 capas: poof de fondo sólido, rulos grandes rellenos con sombra propia
+// (dan volumen real), y espirales finas de detalle encima.
+function dibujarPeloVoluminosoAbuela() {
+  // 1) poof de fondo — 6 bezierVertex (múltiplo de 3 = 2 curvas completas,
+  //    obligatorio en la sintaxis nueva de p5 v2)
+  fill(198, 198, 202);
+  beginShape();
+  vertex(-56, -122);
+  bezierVertex(-64, -155);
+  bezierVertex(-58, -185);
+  bezierVertex(-20, -200);
+  bezierVertex(20, -200);
+  bezierVertex(58, -185);
+  bezierVertex(64, -155);
+  vertex(56, -122);
+  vertex(30, -132);
+  vertex(-30, -132);
+  endShape(CLOSE);
+  // 2) rulos grandes de base (dan el volumen principal)
+  let rulosBase = [
+    [-44, -166, 22], [-16, -186, 24], [14, -186, 24], [42, -166, 22],
+    [-58, -140, 19], [58, -140, 19], [-30, -152, 21], [0, -160, 22], [30, -152, 21],
+    [-46, -122, 17], [46, -122, 17], [-16, -128, 18], [16, -128, 18]
+  ];
+  for (let r of rulosBase) {
+    // sombra debajo de cada rulo (simula que uno se apoya sobre el otro)
+    fill(165, 165, 170, 130);
+    ellipse(r[0] + 3, r[1] + 5, r[2] * 1.15, r[2] * 1.15);
+    // cuerpo del rulo (relleno sólido)
+    fill(212, 212, 216);
+    ellipse(r[0], r[1], r[2], r[2]);
+    // sombra interna (forma esférica, no disco plano)
+    fill(180, 180, 185, 160);
+    arc(r[0], r[1], r[2] * 0.9, r[2] * 0.9, PI * 0.15, PI * 0.75);
+  }
+  // 3) espirales de detalle encima (el "rulo" dibujado, más fino)
+  for (let r of rulosBase) {
+    dibujarEspiralDetalleAbuela(r[0] - r[2] * 0.15, r[1] - r[2] * 0.15, r[2] * 0.4, 1.5);
+  }
+  // 4) brillitos sueltos para reforzar la sensación de volumen esponjoso
+  fill(225, 225, 228);
+  ellipse(-20, -180, 6, 6);
+  ellipse(18, -172, 5, 5);
+  ellipse(-48, -145, 5, 5);
+  ellipse(40, -148, 5, 5);
+}
+// Espiral fina de contorno, va encima del relleno para dar el detalle
+// de línea sin que el pelo se vea vacío por dentro.
+function dibujarEspiralDetalleAbuela(cx, cy, rMax, vueltas) {
+  push();
+  translate(cx, cy);
+  stroke(140, 140, 145);
+  strokeWeight(2);
+  noFill();
+  beginShape();
+  for (let a = 0; a <= vueltas * TWO_PI; a += 0.3) {
+    let r = map(a, 0, vueltas * TWO_PI, 1, rMax);
+    vertex(r * cos(a), r * sin(a));
+  }
+  endShape();
+  pop();
+}
+function dibujarPersonajePapersPlease(x, y, tipo, escalaRender = 1) {
+  push();
+  translate(x, y);
+  if (spritePersonajes && spritePersonajes.width > 0) {
+    let coord = coordsPersonajes[tipo] || coordsPersonajes[0];
+    let cropW = spritePersonajes.width / 3;
+    let cropH = spritePersonajes.height / 2;
+    let cropX = coord.col * cropW;
+    let cropY = coord.fila * cropH;
+    let renderW = 160 * escalaRender;
+    let renderH = 160 * escalaRender;
+    image(spritePersonajes, -renderW / 2, -renderH / 2, renderW, renderH, cropX, cropY, cropW, cropH);
+  } else {
+    scale(escalaRender);
+    rectMode(CENTER);
+    stroke('#000000');
+    strokeWeight(3);
+    let colPiel = '#f5d0b5';
+    let colPielRosa = '#fce0d6';
+    if (tipo === 0) {
+      push();
+      scale(0.5);
+      noStroke();
+      fill(30, 45, 110);
+      beginShape();
+      vertex(-100, 20);
+      vertex(-100, 200);
+      vertex(100, 200);
+      vertex(100, 20);
+      vertex(60, 0);
+      vertex(-60, 0);
+      endShape(CLOSE);
+      fill(250, 200, 30);
+      beginShape();
+      vertex(-100, 90);
+      vertex(-100, 130);
+      vertex(100, 130);
+      vertex(100, 90);
+      endShape(CLOSE);
+      fill(20, 30, 80);
+      rect(0, 25, 16, 50);
+      fill(230, 190, 160);
+      rect(0, -15, 60, 30);
+      fill(235, 195, 165);
+      beginShape();
+      vertex(-55, -140);
+      vertex(-55, -30);
+      vertex(55, -30);
+      vertex(55, -140);
+      vertex(30, -170);
+      vertex(-30, -170);
+      endShape(CLOSE);
+      fill(230, 185, 155);
+      ellipse(-58, -90, 18, 26);
+      ellipse(58, -90, 18, 26);
+      fill(60, 40, 30);
+      rect(-27.5, -110, 25, 6);
+      rect(27.5, -110, 25, 6);
+      fill(40);
+      rect(-27, -100, 16, 6);
+      rect(27, -100, 16, 6);
+      fill(210, 170, 140);
+      rect(0, -82.5, 12, 5);
+      fill(120, 70, 60);
+      rect(0, -62, 36, 6);
+      fill(25, 40, 100);
+      beginShape();
+      vertex(-62, -168);
+      vertex(-62, -130);
+      vertex(-50, -115);
+      vertex(50, -115);
+      vertex(62, -130);
+      vertex(62, -168);
+      vertex(35, -205);
+      vertex(-35, -205);
+      endShape(CLOSE);
+      fill(20, 32, 85);
+      beginShape();
+      vertex(-35, -205);
+      vertex(35, -205);
+      vertex(30, -195);
+      vertex(-30, -195);
+      endShape(CLOSE);
+      fill(20, 32, 85);
+      beginShape();
+      vertex(-55, -125);
+      vertex(-70, -110);
+      vertex(-55, -100);
+      vertex(0, -95);
+      vertex(55, -100);
+      vertex(70, -110);
+      vertex(55, -125);
+      endShape(CLOSE);
+      fill(15, 25, 70);
+      beginShape();
+      vertex(-55, -125);
+      vertex(-55, -118);
+      vertex(0, -112);
+      vertex(55, -118);
+      vertex(55, -125);
+      endShape(CLOSE);
+      fill(15, 25, 70);
+      ellipse(0, -205, 10, 10);
+      pop();
+    } else if (tipo === 1) {
+      push();
+      scale(0.5);
+      noStroke();
+      fill(25, 40, 70);
+      beginShape();
+      vertex(-100, 20);
+      vertex(-100, 200);
+      vertex(100, 200);
+      vertex(100, 20);
+      vertex(60, 0);
+      vertex(-60, 0);
+      endShape(CLOSE);
+      fill(235, 195, 165);
+      beginShape();
+      vertex(-18, 0);
+      vertex(0, 42);
+      vertex(18, 0);
+      endShape(CLOSE);
+      fill(20, 32, 58);
+      rect(0, 37.5, 12, 35);
+      fill(240, 240, 240);
+      ellipse(0, 28, 5, 5);
+      ellipse(0, 40, 5, 5);
+      ellipse(0, 52, 5, 5);
+      fill(28, 45, 80);
+      beginShape();
+      vertex(-30, -10);
+      vertex(0, 40);
+      vertex(-5, 40);
+      vertex(-35, 5);
+      endShape(CLOSE);
+      beginShape();
+      vertex(30, -10);
+      vertex(0, 40);
+      vertex(5, 40);
+      vertex(35, 5);
+      endShape(CLOSE);
+      fill(230, 190, 160);
+      rect(0, -15, 60, 30);
+      fill(205, 160, 130, 120);
+      rect(0, -5, 60, 10);
+      fill(235, 195, 165);
+      beginShape();
+      vertex(-55, -140);
+      vertex(-55, -30);
+      vertex(55, -30);
+      vertex(55, -140);
+      vertex(30, -170);
+      vertex(-30, -170);
+      endShape(CLOSE);
+      fill(230, 185, 155);
+      ellipse(-58, -90, 18, 26);
+      ellipse(58, -90, 18, 26);
+      fill(210, 165, 135);
+      rect(0, -79, 8, 12, 3);
+      fill(160, 130, 110, 50);
+      rect(0, -45, 90, 30, 10);
+      fill(180, 100, 90);
+      rect(0, -53, 28, 4, 2);
+      fill(20, 20, 25);
+      rect(-28, -101, 40, 22, 4);
+      rect(28, -101, 40, 22, 4);
+      fill(212, 175, 55);
+      rect(-28, -112.5, 44, 3);
+      rect(28, -112.5, 44, 3);
+      rect(0, -106.5, 16, 3);
+      rect(0, -112, 16, 2);
+      fill(255, 255, 255, 60);
+      triangle(-44, -110, -20, -110, -44, -96);
+      triangle(12, -110, 36, -110, 12, -96);
+      fill(212, 175, 55);
+      rect(-53, -108.5, 10, 3);
+      rect(53, -108.5, 10, 3);
+      fill(110, 75, 45);
+      beginShape();
+      vertex(-58, -135);
+      vertex(-58, -165);
+      vertex(-45, -190);
+      vertex(-10, -210);
+      vertex(35, -205);
+      vertex(60, -180);
+      vertex(58, -135);
+      vertex(52, -145);
+      vertex(30, -155);
+      vertex(0, -158);
+      vertex(-30, -155);
+      vertex(-52, -145);
+      endShape(CLOSE);
+      fill(155, 115, 75);
+      beginShape();
+      vertex(-35, -185);
+      vertex(-5, -202);
+      vertex(25, -198);
+      vertex(45, -175);
+      vertex(25, -180);
+      vertex(-5, -185);
+      endShape(CLOSE);
+      pop();
+    } else if (tipo === 2) {
+      push();
+      scale(0.5);
+      rectMode(CENTER);
+      noStroke();
+      drawCharacter3(0, 0);
+      pop();
+    } else if (tipo === 3) {
+      push();
+      scale(0.5);
+      rectMode(CENTER);
+      noStroke();
+      drawCharacterAbuela(0, 0);
+      pop();
+    } else if (tipo === 4) {
+      push();
+      scale(0.5);
+      rectMode(CENTER);
+      noStroke();
+      drawCharacter4(0, 0);
+      pop();
+    } else if (tipo === 5) {
+      push();
+      scale(0.5);
+      rectMode(CENTER);
+      noStroke();
+      drawCharacter6(0, 0);
+      pop();
+    }
+  }
+  pop();
+}
+function pathLine(pts) {
+  beginShape();
+  for (let pt of pts) vertex(pt[0], pt[1]);
+  endShape();
+}
+// =============================================================================
+// 11. PANTALLAS SECUNDARIAS Y VEREDICTOS
+// =============================================================================
+function evaluarDecision(decision, textoReaccionOverride) {
+  let p = personajes[charIndex];
+  if (decision === "DEJAR_PASAR") {
+    decisionesDejarPasar++;
+    selloDecisionTexto = "APROBADO";
+    selloDecisionColor = PAL.selloVerde;
+    if (!p.esIlegal) {
+      aciertos++;
+      ultimaDecisionAcierto = true;
+    } else {
+      errores++;
+      ultimaDecisionAcierto = false;
+    }
+  } else if (decision === "CONFISCAR" || decision === "DETENER") {
+    decisionesConfiscarDetener++;
+    selloDecisionTexto = (decision === "CONFISCAR") ? "CONFISCADO" : "DETENIDO";
+    selloDecisionColor = (decision === "CONFISCAR") ? PAL.selloMorado : PAL.selloRojo;
+    if (p.esIlegal) {
+      aciertos++;
+      ultimaDecisionAcierto = true;
+    } else {
+      errores++;
+      detencionesInjustas++;
+      ultimaDecisionAcierto = false;
+    }
+  }
+  // La animación del sello arranca apenas se entra a la pantalla de
+  // resultado; el sonido de golpe se dispara en el instante del impacto
+  // visual (ver dibujarSelloResultado), no acá.
+  selloAnimInicio = millis();
+  selloImpactoSonado = false;
+  if (textoReaccionOverride) {
+    p.dialogoFinal = textoReaccionOverride;
+  } else if (decision === "DEJAR_PASAR") {
+    p.dialogoFinal = p.dialogoPasa;
+  } else {
+    p.dialogoFinal = p.dialogoDetenido;
+  }
+  textoVeredictoActual = p.veredictoTexto;
+  cambiarPantalla("RESULTADO");
+}
+function dibujarContenidoRayosX(id, col, relleno) {
+  // Objetos del equipaje dibujados como auténticas siluetas de radiografía,
+  // con piezas superpuestas, diferentes escalas y detalles internos.
+  push();
+  noStroke();
+  function estiloRX(denso = 1, alpha = 220) {
+    let c = color(col);
+    c.setAlpha(alpha);
+    stroke(c);
+    strokeWeight(max(1.2, 2.0 * denso));
+    let f = color(relleno);
+    f.setAlpha(alpha * 0.35);
+    fill(f);
+  }
+  function zapatilla(x, y, s, r, espejo = false, variante = 0) {
+    push();
+    translate(x, y);
+    rotate(radians(r));
+    scale(espejo ? -s : s, s);
+    // RX de calzado: tres construcciones ligeramente distintas para evitar
+    // que parezcan copias. La variación se nota en talón, arco, puntera,
+    // grosor de suela y posición de la lengüeta.
+    const talon = [16, 19, 14][variante % 3];
+    const arco = [4, 8, 2][variante % 3];
+    const punta = [55, 59, 52][variante % 3];
+    const leng = [27, 31, 24][variante % 3];
+    const suelaY = [19, 21, 17][variante % 3];
+    // Doble contorno: línea exterior brillante + estructura interior.
+    let exterior = color('#ff4a55');
+    exterior.setAlpha(90);
+    stroke(exterior);
+    strokeWeight(3.2);
+    noFill();
+    beginShape();
+    vertex(-51, talon - 2);
+    vertex(-50, 1);
+    vertex(-43, -4);
+    vertex(-29, -6);
+    vertex(-20, -12);
+    vertex(-13, -leng);
+    vertex(-5, -leng - 5);
+    vertex(6, -leng + 1);
+    vertex(14, -19);
+    vertex(23, -13);
+    vertex(35, -8);
+    vertex(47, -1);
+    vertex(punta, 6);
+    vertex(punta - 1, 12);
+    vertex(48, 16);
+    vertex(-45, 20);
+    vertex(-51, 15);
+    endShape(CLOSE);
+    estiloRX(1.0, 225);
+    beginShape();
+    vertex(-49, talon - 3);
+    vertex(-48, 1);
+    vertex(-41, -3);
+    vertex(-28, -5);
+    vertex(-19, -11);
+    vertex(-12, -leng + 2);
+    vertex(-5, -leng - 2);
+    vertex(5, -leng + 3);
+    vertex(13, -20);
+    vertex(22, -13);
+    vertex(34, -8);
+    vertex(46, -1);
+    vertex(punta - 1, 6);
+    vertex(punta, 11);
+    vertex(49, 16);
+    vertex(-43, 18);
+    vertex(-49, 15);
+    endShape(CLOSE);
+    // Talón elevado y contrafuerte.
+    noFill();
+    stroke(color(col));
+    strokeWeight(1.5);
+    beginShape();
+    vertex(-44, -1);
+    vertex(-35, -4);
+    vertex(-24, -3);
+    vertex(-21, talon - 1);
+    vertex(-43, talon - 1);
+    endShape(CLOSE);
+    line(-39, 0, -39, talon - 2);
+    // Curvatura del arco: doble línea que deja un vacío anatómico.
+    beginShape();
+    vertex(-22, 5);
+    vertex(-10, 4);
+    vertex(0, 6);
+    vertex(12, arco + 3);
+    vertex(25, arco + 1);
+    vertex(37, 7);
+    endShape();
+    beginShape();
+    vertex(-18, 10);
+    vertex(-5, 9);
+    vertex(7, 11);
+    vertex(19, arco + 6);
+    vertex(34, 11);
+    endShape();
+    // Lengüeta visible: pieza central que nace del empeine.
+    let lengua = color(col);
+    lengua.setAlpha(190);
+    stroke(lengua);
+    strokeWeight(1.7);
+    beginShape();
+    vertex(-12, -10);
+    vertex(-9, -leng + 4);
+    vertex(-3, -leng - 1);
+    vertex(4, -leng + 4);
+    vertex(8, -13);
+    endShape();
+    line(-5, -leng + 5, 2, -leng + 7);
+    // Collar interior: menor densidad, como tejido blando visto por RX.
+    let hueco = color(col);
+    hueco.setAlpha(75);
+    fill(hueco);
+    noStroke();
+    ellipse(-2, -leng + 3, 14 + variante * 2, 5);
+    // Cordones distribuidos de forma irregular pero anatómica.
+    stroke(color(col));
+    strokeWeight(1.05);
+    noFill();
+    for (let k = 0; k < 4; k++) {
+      const ey = -18 + k * 4.2;
+      const separacion = 4 + (variante === 1 ? k * 0.45 : 0);
+      ellipse(-5, ey, 2.5, 2.5);
+      ellipse(separacion, ey + 0.2, 2.5, 2.5);
+      line(-3.5, ey, separacion - 0.5, ey + 2.1);
+      line(separacion - 0.5, ey + 0.2, -3.5, ey + 2.5);
+    }
+    // Refuerzos laterales y costuras internas.
+    strokeWeight(1.0);
+    beginShape();
+    vertex(8, -10);
+    vertex(17, -7);
+    vertex(28, -5);
+    vertex(39, 1);
+    vertex(47, 7);
+    endShape();
+    line(20, -7, 23, 7);
+    line(31, -4, 34, 9);
+    line(-30, -3, -26, 10);
+    // Suela diferenciada: dos capas y dibujo de goma.
+    let suela = color(col);
+    suela.setAlpha(250);
+    stroke(suela);
+    strokeWeight(2.5);
+    line(-49, 15, 49, 11);
+    strokeWeight(1.8);
+    line(-45, suelaY, 45, suelaY - 2);
+    strokeWeight(1.0);
+    for (let k = -39; k <= 37; k += 9) {
+      line(k, suelaY - 1, k + 3, suelaY + 3);
+    }
+    // Cámaras de aire / densidades de goma visibles en el monitor.
+    let aire = color(col);
+    aire.setAlpha(125);
+    stroke(aire);
+    strokeWeight(1);
+    noFill();
+    ellipse(-8, 15, 11 + variante, 3.5);
+    ellipse(8, 14, 12, 3.5);
+    ellipse(24, 13, 10, 3);
+    // Puntera redondeada y borde del talón.
+    stroke(color(col));
+    strokeWeight(1.25);
+    arc(punta - 10, 6, 22 + variante * 2, 14, -0.9, 0.9);
+    line(-45, 0, -47, talon - 1);
+    pop();
+  }
+  function iphone(x, y, s, r) {
+    push(); translate(x, y); rotate(radians(r)); scale(s);
+    estiloRX(1.35, 225);
+    rect(-14, -27, 28, 54, 5);
+    let f = color(col); f.setAlpha(70); fill(f); noStroke(); rect(-10, -21, 20, 39, 2);
+    stroke(color(col)); strokeWeight(2.2); noFill();
+    ellipse(-6, -19, 5, 5); ellipse(0, -20, 5, 5); ellipse(-6, -13, 5, 5);
+    line(14, -8, 14, 4); line(-14, -7, -14, -1); ellipse(0, 21, 3, 3);
+    pop();
+  }
+  function crema(x, y, s, r, alta = false) {
+    push(); translate(x, y); rotate(radians(r)); scale(s);
+    estiloRX(0.9, 205);
+    if (alta) {
+      rect(-9, -23, 18, 46, 5); rect(-11, -30, 22, 7, 2);
+      line(-4, -30, 4, -30); line(-2, -34, 2, -34);
+    } else {
+      rect(-15, -13, 30, 27, 5); rect(-17, -20, 34, 7, 2); ellipse(0, -2, 18, 8);
+    }
+    stroke(color(col)); strokeWeight(1.2); noFill();
+    line(-10, 4, 10, 4); line(-8, 8, 8, 8);
+    pop();
+  }
+  function vela(x, y, s, r) {
+    push(); translate(x, y); rotate(radians(r)); scale(s);
+    estiloRX(0.8, 195);
+    rect(-8, -20, 16, 40, 3); rect(-10, 17, 20, 5, 2);
+    stroke(color(col)); strokeWeight(1.2); line(0, -20, 0, -27);
+    noStroke(); let flama = color(col); flama.setAlpha(205); fill(flama);
+    beginShape(); vertex(0, -33); vertex(-4, -27); vertex(0, -23); vertex(4, -27); endShape(CLOSE);
+    pop();
+  }
+  function cuarzo(x, y, s, r, forma = 0) {
+    push(); translate(x, y); rotate(radians(r)); scale(s);
+    estiloRX(1.05, 215);
+    beginShape();
+    if (forma === 0) {
+      vertex(0, -21); vertex(12, -8); vertex(9, 13); vertex(0, 21); vertex(-11, 13); vertex(-13, -8);
+    } else {
+      vertex(-3, -20); vertex(13, -5); vertex(6, 17); vertex(-10, 11); vertex(-13, -8);
+    }
+    endShape(CLOSE);
+    stroke(color(col)); strokeWeight(1.2); noFill();
+    line(0, -17, 0, 16); line(-9, -5, 0, 2); line(0, 2, 8, -6);
+    pop();
+  }
+  function heroe(x, y, s, r, escudo = false) {
+    push(); translate(x, y); rotate(radians(r)); scale(s);
+    estiloRX(1.0, 205);
+    ellipse(0, -19, 16, 16); rect(-11, -10, 22, 28, 4);
+    line(-11, -6, -23, 7); line(11, -6, 23, 7);
+    line(-5, 18, -13, 31); line(5, 18, 13, 31);
+    if (!escudo) {
+      beginShape(); vertex(10, -7); vertex(24, 0); vertex(14, 20); vertex(4, 13); endShape(CLOSE);
+    } else {
+      noFill(); ellipse(0, 1, 18, 18); line(-6, 1, 6, 1); line(0, -5, 0, 7);
+    }
+    pop();
+  }
+  function paquete(x, y, s, r) {
+    push(); translate(x, y); rotate(radians(r)); scale(s);
+    estiloRX(1.2, 220); rect(-21, -13, 42, 26, 3);
+    stroke(color(col)); strokeWeight(1.5); noFill();
+    line(-16, -5, 16, -5); line(-16, 4, 16, 4); line(-10, -13, -10, 13); line(10, -13, 10, 13);
+    pop();
+  }
+  function escopeta(x, y, s, r) {
+    push(); translate(x, y); rotate(radians(r)); scale(s);
+    stroke(color(col)); strokeWeight(4); noFill();
+    line(-61, 0, 28, 0); line(-57, -4, 24, -4);
+    beginShape(); vertex(-59, -3); vertex(-80, 8); vertex(-70, 18); vertex(-46, 7); vertex(-31, 4); vertex(-32, -1); endShape(CLOSE);
+    line(-3, 0, -11, 18); line(-11, 18, 3, 22); rect(25, -6, 12, 12, 2);
+    pop();
+  }
+  if (id === 0) {
+    // Dos pares y algunas unidades solapadas: más variedad de perfiles.
+    // Tres perfiles principales alternados: baja, alta y deportiva.
+    // Además, cada unidad cambia un poco de escala, rotación y espejo para
+    // crear sensación de perspectiva y no de siete clones.
+    zapatilla(-84, -20, 0.92, -7, false, 0);
+    zapatilla(-38, -28, 0.78, 10, true, 1);
+    zapatilla(8, -20, 0.88, -4, false, 2);
+    zapatilla(51, -27, 0.78, 8, true, 0);
+    zapatilla(-52, 24, 0.66, 6, true, 1);
+    zapatilla(-4, 28, 0.72, -6, false, 2);
+    zapatilla(47, 23, 0.60, 7, false, 0);
+  } else if (id === 1) {
+    iphone(-78, -20, 0.72, -10); iphone(-44, -30, 0.68, 7); iphone(-8, -20, 0.78, -3);
+    iphone(29, -29, 0.67, 10); iphone(67, -13, 0.70, -6); iphone(-53, 23, 0.60, 8);
+    iphone(9, 26, 0.66, -8); iphone(58, 24, 0.54, 7);
+  } else if (id === 2) {
+    crema(-78, -18, 0.73, -8); crema(-39, -29, 0.66, 5, true); crema(0, -19, 0.72, -4, false);
+    crema(38, -26, 0.67, 9); crema(72, -9, 0.66, -7, true); crema(-54, 24, 0.56, 8, false);
+    crema(7, 27, 0.60, -6, true); crema(55, 24, 0.53, 6, false);
+  } else if (id === 3) {
+    paquete(-76, -27, 0.63, -8); paquete(-39, -31, 0.67, 7); paquete(0, -27, 0.61, -5); paquete(42, -24, 0.65, 8);
+    paquete(-51, 21, 0.56, 4); paquete(20, 20, 0.58, -7); escopeta(44, 29, 0.43, -2);
+  } else if (id === 4) {
+    vela(-78, -17, 0.65, -5); cuarzo(-47, -28, 0.62, 8, 0); vela(-13, -21, 0.76, 4);
+    cuarzo(22, -26, 0.66, -8, 1); vela(61, -15, 0.61, -5); cuarzo(85, 0, 0.53, 9, 0);
+    cuarzo(-56, 24, 0.53, -8, 1); vela(8, 27, 0.56, 7); cuarzo(53, 27, 0.47, -5, 0);
+  } else if (id === 5) {
+    heroe(-78, -20, 0.78, -7, false); heroe(-39, -29, 0.70, 8, true); heroe(0, -18, 0.82, -4, false);
+    heroe(37, -27, 0.70, 9, true); heroe(72, -11, 0.62, -7, false); heroe(-51, 24, 0.56, 7, true);
+    heroe(7, 28, 0.61, -8, false); heroe(58, 24, 0.52, 6, true);
+  }
+  // Grano de baja densidad para integrar los objetos al monitor.
+  noStroke();
+  for (let n = 0; n < 40; n++) {
+    let px = random(-130, 130), py = random(-55, 55);
+    let d = color(col); d.setAlpha(random(7, 20)); fill(d); rect(px, py, random(1, 3), random(1, 3));
+  }
+  pop();
+}
+function iniciarPartidaDesdePortada() {
+  aciertos = 0; errores = 0; sobornosAceptados = 0; detencionesInjustas = 0;
+  decisionesDejarPasar = 0; decisionesConfiscarDetener = 0;
+  finalActual = ""; finalRevelado = false; framesEnCierre = 0; charIndex = 0;
+  cigarrilloTomado = false;
+  cambiarPantalla("INTRO");
+}
+// -----------------------------------------------------------------------------
+// BANDERA DE PORTADA: animación de tela ondeando suavemente al viento.
+// -----------------------------------------------------------------------------
+function dibujarBanderaOndeando(x, y, w, h) {
+  push();
+  noStroke();
+  let columnas = 18;
+  let paso = w / columnas;
+  let amplitud = 3.2;
+  let velocidad = frameCount * 0.09;
+  let onda = (px) => sin(velocidad + px * 0.16) * amplitud * (px / w);
+  function franja(y0, y1, colorFranja) {
+    fc(colorFranja);
+    beginShape();
+    for (let i = 0; i <= columnas; i++) {
+      let px = i * paso;
+      vertex(x + px, y + y0 + onda(px));
+    }
+    for (let i = columnas; i >= 0; i--) {
+      let px = i * paso;
+      vertex(x + px, y + y1 + onda(px));
+    }
+    endShape(CLOSE);
+  }
+  franja(0, h / 3, '#9fc8dc');
+  franja(h / 3, h * 2 / 3, '#f1e6c8');
+  franja(h * 2 / 3, h, '#9fc8dc');
+  // Sol central, desplazado junto con la tela para que no parezca pegado.
+  let solX = x + w * 0.5;
+  let solY = y + h * 0.5 + onda(w * 0.5);
+  fc('#e7bc4c');
+  ellipse(solX, solY, 10, 10);
+  // Borde lateral sujeto al asta y pequeño borde inferior para reforzar el efecto de tela.
+  stroke('#5f8190'); strokeWeight(1); noFill();
+  beginShape();
+  for (let i = 0; i <= columnas; i++) { let px = i * paso; vertex(x + px, y + h + onda(px)); }
+  endShape();
+  pop();
+}
+function dibujarPortada() {
+  // PORTADA: mismo lenguaje visual del juego principal, pero visto desde afuera.
+  // Los personajes son los sprites reales usados durante las inspecciones.
+  fc('#6f8790'); rect(0,0,width,height);
+  // Cielo en bandas, estética retro/pixel.
+  fc('#7d929a'); rect(0,0,width,205);
+  fc('#687b84'); rect(0,205,width,95);
+  // Fondo industrial / ruta fronteriza.
+  fc('#4a5054'); rect(0,300,width,300);
+  fc('#34393c'); rect(0,360,width,240);
+  stroke('#777d7e'); strokeWeight(2);
+  for(let x=-20;x<width+40;x+=90) line(x,360,x+18,600);
+  noStroke();
+  // Barrera y cabina central.
+  fc('#1b1e20'); rect(82,120,636,220);
+  fc('#2b302f'); rect(96,134,608,205);
+  fc('#4a514e'); rect(110,155,580,184);
+  // Techo / letrero, con desgaste.
+  fc('#171a1b'); rect(72,102,656,35);
+  fc('#c6b88f'); rect(168,110,464,64,3);
+  sc('#302b24'); strokeWeight(2); noFill(); rect(168,110,464,64,3); noStroke();
+  fc('#2b2b28'); textAlign(CENTER,CENTER); textStyle(BOLD); textSize(25);
+  text('ADUANA',400,132);
+  textSize(8); textStyle(NORMAL); text('CONTROL DE INGRESO — PUESTO FRONTERIZO',400,154);
+  // Ventanas del edificio.
+  fc('#101416'); rect(125,190,165,115,3);
+  fc('#101416'); rect(510,190,165,115,3);
+  fc('#25363a'); rect(137,202,141,91);
+  fc('#25363a'); rect(522,202,141,91);
+  stroke('#45565a'); strokeWeight(2);
+  line(207,202,207,293); line(137,247,278,247);
+  line(592,202,592,293); line(522,247,663,247);
+  noStroke();
+  // Garita / entrada central.
+  fc('#151817'); rect(316,182,168,157);
+  fc('#414847'); rect(328,194,144,145);
+  fc('#161a1a'); rect(346,205,108,134);
+  // luz interior parpadeante
+  let luz = 145 + sin(frameCount*0.05)*35;
+  fill(255,220,120,luz); rect(360,216,80,60);
+  fc('#2c302e'); rect(371,287,58,52);
+  // Barrera roja/blanca.
+  fc('#ece4cc'); rect(278,340,245,12);
+  fc('#a92c2c');
+  for(let x=278;x<523;x+=38) rect(x,340,20,12);
+  // Ruta y línea de fila.
+  fc('#292c2e'); rect(0,350,width,250);
+  stroke('#b8aa7a'); strokeWeight(3);
+  for(let x=25;x<width;x+=90) line(x,520,x+35,520);
+  noStroke();
+  // Flechas de carril.
+  fc('#6f6b55');
+  triangle(385,395,350,430,372,430);
+  triangle(385,395,420,430,398,430);
+  rect(380,420,10,55);
+  // Fila REAL de los seis personajes del juego.
+  const fila = [0,1,2,3,4,5];
+  fila.forEach((id,i)=>{
+    let x = 83 + i*105 + sin(frameCount*0.020 + i*1.7)*3;
+    let y = 430 + sin(frameCount*0.045 + i)*2.5;
+    // sombra
+    noStroke(); fill(0,0,0,75); ellipse(x,y+67,74,12);
+    // valija/caja PROPIA de cada personaje: usa el mismo colorCarton y
+    // colorDetalle que definimos para su caja real en la inspección, asi
+    // en la fila de portada cada uno ya se distingue por su equipaje.
+    let pFila = personajes[id];
+    let cBaseFila = pFila.colorCarton;
+    let cDetFila = pFila.colorDetalle;
+    // tamaño de la valija tambien varia un poco segun anchoCaja/altoCaja,
+    // sin salirse de un rango que quepa comodo en la fila.
+    let bw = constrain(pFila.anchoCaja * 0.42, 30, 46);
+    let bh = constrain(pFila.altoCaja * 0.42, 16, 28);
+    push();
+    translate(x+30,y+35);
+    rotate(sin(frameCount*0.018+i)*0.025);
+    fill(cBaseFila[0]*0.45, cBaseFila[1]*0.45, cBaseFila[2]*0.45);
+    rect(-bw/2-1, -bh/2-2, bw+2, bh+4, 2);
+    fill(cBaseFila[0], cBaseFila[1], cBaseFila[2]);
+    rect(-bw/2+3, -bh/2+1, bw-6, bh-2, 1);
+    fill(cDetFila[0], cDetFila[1], cDetFila[2]);
+    rect(-4, -bh/2-3, 8, 4, 1);
+    pop();
+    // personaje real, reducido para caber en la fila.
+    let bob = sin(frameCount*0.055 + i*0.9)*1.8;
+    let rScale = 0.58;
+    // Al reaccionar, el personaje se queda quieto (sin sacudirse): solo
+    // habla a través del globo de diálogo y el sonido de voz. Como toque
+    // de vida sutil (sin la exageración de la sacudida anterior), apenas
+    // arranca la reacción suma un mini "asentimiento" suave: un único
+    // bob extra que decae rápido, en vez de un temblor sostenido.
+    let bobReaccion = 0;
+    const rActual = reaccionPortada[id];
+    if (rActual && rActual.tipo !== 'idle') {
+      let tReaccion = millis() - rActual.inicio;
+      if (tReaccion >= 0 && tReaccion < 380) {
+        bobReaccion = -sin((tReaccion / 380) * PI) * 3;
+      }
+    }
+    push();
+    dibujarPersonajePapersPlease(x, y+bob+bobReaccion, id, rScale);
+    pop();
+    // El globo se dibuja al final de dibujarPortada(), por encima de todo.
+    // pequeño separador de fila.
+    fc('#8f8365'); rect(x-23,y+69,46,3);
+  });
+  // Guardia de frontera en primer plano, usando el mismo estilo pixel.
+  push();
+  translate(735,300);
+  let guardBob = sin(frameCount*0.05)*1.5;
+  dibujarGuardiaPixel(0,25+guardBob);
+  pop();
+  // Poste y bandera argentina estilizada, ahora con efecto de flameo.
+  stroke('#25282a'); strokeWeight(4); line(40,105,40,285);
+  dibujarBanderaOndeando(43,115,72,48);
+  // Señal superior del juego.
+  fc('#131516'); rect(22,18,756,56,4);
+  fc('#2c322f'); rect(28,24,744,44,2);
+  let pulso = sin(frameCount*0.055)*0.5+0.5;
+  fc(lerpColor(color('#c6b88f'),color('#e2cf72'),pulso));
+  textAlign(LEFT,CENTER); textStyle(BOLD); textSize(25);
+  text('CONFISCADOS',48,45);
+  fc('#d8d0b8'); textAlign(RIGHT,CENTER); textSize(8); textStyle(NORMAL);
+  text('TURNO DE CONTROL FRONTERIZO',752,45);
+  // Indicador contextual para descubrir la nueva interacción.
+  const personajeHover = obtenerHitPersonajePortada();
+  if (personajeHover >= 0) {
+    const hx = 83 + personajeHover * 105 + sin(frameCount*0.020 + personajeHover*1.7)*3;
+    const hy = 430 + sin(frameCount*0.045 + personajeHover)*2.5;
+    push();
+    textAlign(CENTER, CENTER);
+    textStyle(BOLD);
+    textSize(8);
+    fcA('#f4e8cf', 220);
+    text('CLICK PARA HABLAR', hx, hy + 88);
+    pop();
+  }
+  // DIÁLOGOS: se dibujan después de TODOS los elementos de la portada,
+  // evitando que cualquier dibujo posterior los tape.
+  for (let i = 0; i < fila.length; i++) {
+    const id = fila[i];
+    const bx = 83 + i * 105 + sin(frameCount * 0.020 + i * 1.7) * 3;
+    const by = 430 + sin(frameCount * 0.045 + i) * 2.5;
+    const bbob = sin(frameCount * 0.055 + i * 0.9) * 1.8;
+    dibujarReaccionPortada(id, bx, by + bbob);
+  }
+  // Cartel de interacción, integrado como una ficha del propio juego.
+  let mouseSobre = mouseX>=245 && mouseX<=555 && mouseY>=545 && mouseY<=585;
+  fc(mouseSobre ? PAL.selloRojo : '#322b25');
+  sc('#8f7e63'); strokeWeight(2);
+  rect(245,545,310,40,3);
+  noStroke();
+  fc('#f4e8cf'); textAlign(CENTER,CENTER); textStyle(BOLD); textSize(12);
+  text('ENTER  —  INICIAR TURNO',400,565);
+  // Línea secundaria, con parpadeo leve.
+  if(frameCount % 90 < 70) {
+    fc('#d2c7ad'); textSize(7); textStyle(NORMAL);
+    text('LOS SEIS PASAJEROS ESPERAN SU INSPECCIÓN',400,595);
+  }
+  // ENTER ya se procesa en keyPressed(); el botón también conserva el click.
+  if(mouseSobre && clicRegistrado) iniciarPartidaDesdePortada();
+}
+function dibujarIntro() {
+  fc(PAL.mesaBg); rect(0,0,width,height);
+  dibujarDocumentoBase(100,55,600,490,'DIRECTIVA OFICIAL DE INSPECCIÓN');
+  fc(PAL.docTexto); textAlign(CENTER,TOP); textStyle(BOLD); textSize(24); text('CONFISCADOS',400,95);
+  textStyle(NORMAL); textSize(11); textAlign(LEFT,TOP);
+  let textoIntro='DIRECTIVA OFICIAL #8402:\n\nSe requiere inspeccionar exhaustivamente los paquetes e ingresar ciudadanos en la frontera.\n\n1. Revise el DNI y el peso declarado.\n2. Rote la caja y busque anomalías.\n3. Examine el interior con el escáner de rayos X.\n4. Cuidado con los sobornos.\n5. Decida: APROBAR, CONFISCAR o ARRESTAR.\n\nCada decisión tendrá consecuencias.';
+  text(textoIntro,145,155,510,225);
+  // Contexto personal del protagonista: por qué le importa cada decisión.
+  fc(PAL.selloRojo);
+  textStyle(BOLD);
+  textSize(8);
+  textAlign(LEFT,TOP);
+  text('ANTES DE ENTRAR A LA CABINA...',145,390);
+  textStyle(ITALIC);
+  textSize(8.5);
+  let notaPersonal='Le debés guita al Turco de la esquina y el plazo vence este viernes. Tu vieja cuenta con la mensualidad que le mandás cada quincena. Y el jefe de turno ya avisó: una denuncia más por floja, y el que sale por esa puerta sos vos.';
+  text(notaPersonal,145,404,510,58);
+  textStyle(NORMAL);
+  if(dibujarBotonFicha(220,470,360,42,'COMENZAR INSPECCIÓN',PAL.selloRojo)) cambiarPantalla('FASE1');
+}
+function dibujarResultado() {
+  fc(PAL.mesaBg);
+  rect(0, 0, 800, 600);
+  dibujarDocumentoBase(150, 80, 500, 440, "TELEGRAMA OFICIAL DE INSPECCIÓN");
+  let p = personajes[charIndex];
+  fc(PAL.docTexto);
+  textSize(13);
+  textAlign(CENTER, TOP);
+  textStyle(BOLD);
+  text("CASO N° " + (charIndex + 1) + ": " + p.nombre, 400, 120);
+  fc(PAL.docFondoSecundario);
+  sc(PAL.docBorde);
+  strokeWeight(1.5);
+  rect(180, 160, 440, 100, 2);
+  noStroke();
+  fc(PAL.docTexto);
+  textSize(10);
+  textAlign(CENTER, TOP);
+  text("REPORTE DEL INSPECTOR:", 400, 175);
+  textSize(11);
+  textStyle(NORMAL);
+  text(textoVeredictoActual, 200, 200, 400, 50);
+  fc(PAL.selloRojo);
+  textSize(11);
+  textStyle(BOLD);
+  text("REACCIÓN DEL CIUDADANO:", 400, 280);
+  fc(PAL.docTexto);
+  textSize(10);
+  textStyle(NORMAL);
+  text('"' + p.dialogoFinal + '"', 200, 305, 400, 60);
+  let txtBoton = (charIndex < personajes.length - 1) ? "SIGUIENTE CASO [ENTER]" : "FINALIZAR TURNO [ENTER]";
+  if (dibujarBotonFicha(270, 440, 260, 42, txtBoton, PAL.selloMorado)) {
+    if (charIndex < personajes.length - 1) {
+      iniciarTransicionPersiana('FASE1', charIndex + 1);
+    } else {
+      iniciarTransicionPersiana('CIERRE');
+    }
+  }
+  dibujarSelloResultado();
+}
+// Sello de goma animado: cae desde arriba, pega un pequeño rebote de
+// impacto sobre el telegrama y se queda marcado en un ángulo, como un
+// sello real presionado sobre papel.
+function dibujarSelloResultado() {
+  if (!selloDecisionTexto) return;
+  const t = millis() - selloAnimInicio;
+  const DURACION_GOLPE = 260;   // caída rápida
+  const DURACION_REBOTE = 130;  // asentamiento tras el impacto
+  if (t < 0) return;
+  const cx = 400;
+  const cy = 388;
+  const anguloFinal = -6;
+  let escala, offsetY, angulo, alphaTinta;
+  if (t < DURACION_GOLPE) {
+    let prog = t / DURACION_GOLPE;
+    let easeIn = prog * prog; // acelera durante la caída
+    escala = lerp(2.6, 1.15, easeIn);
+    offsetY = lerp(-230, 0, easeIn);
+    angulo = anguloFinal + (1 - prog) * 14;
+    alphaTinta = 0;
+  } else if (t < DURACION_GOLPE + DURACION_REBOTE) {
+    let prog = (t - DURACION_GOLPE) / DURACION_REBOTE;
+    escala = lerp(1.15, 1.0, prog);
+    offsetY = 0;
+    angulo = anguloFinal;
+    alphaTinta = 255;
+    if (!selloImpactoSonado) {
+      playSound('stamp');
+      // El "sting" de acierto/error suena un toque después del golpe
+      // del sello, como una confirmación que llega justo detrás.
+      setTimeout(() => {
+        playSound(ultimaDecisionAcierto ? 'sting_acierto' : 'sting_error');
+      }, 90);
+      selloImpactoSonado = true;
+    }
+  } else {
+    escala = 1.0;
+    offsetY = 0;
+    angulo = anguloFinal;
+    alphaTinta = 255;
+  }
+  push();
+  rectMode(CENTER);
+  translate(cx, cy + offsetY);
+  rotate(radians(angulo));
+  scale(escala);
+  let colorTinta = color(selloDecisionColor);
+  colorTinta.setAlpha(alphaTinta);
+  noFill();
+  stroke(colorTinta);
+  strokeWeight(5);
+  rect(0, 0, 190, 48, 6);
+  strokeWeight(2);
+  rect(0, 0, 176, 36, 4);
+  noStroke();
+  fill(colorTinta);
+  textAlign(CENTER, CENTER);
+  textStyle(BOLD);
+  textSize(19);
+  text(selloDecisionTexto, 0, 1);
+  pop();
+}
+// =============================================================================
+// 11B. SISTEMA DE FINALES ALTERNATIVOS
+// =============================================================================
+function determinarFinal() {
+  if (sobornosAceptados > 0) return "CORRUPTO";
+  if (decisionesConfiscarDetener === personajes.length && decisionesDejarPasar === 0) return "TIRANO";
+  if (errores === 0 && sobornosAceptados === 0) return "JUSTICIA";
+  return "MEDIOCRE";
+}
+const DATA_FINALES = {
+  CORRUPTO: {
+    titulo: "EL CORRUPTO",
+    sub: "— FINAL ALTERNATIVO —",
+    desc: "Aceptaste guita bajo la mesa y miraste para otro lado. El ministerio abrió una causa en tu contra, pero vos ya estás en una playa pagada con plata ajena.",
+    colorFondo: '#181206',
+    colorAcento: '#e8b23d',
+    colorTexto: '#f5e7c4',
+    icono: 'monedas'
+  },
+  TIRANO: {
+    titulo: "EL TIRANO",
+    sub: "— FINAL ALTERNATIVO —",
+    desc: "Denegaste a todo el que pasó por tu garita, sin mirar pruebas ni escuchar razones. Te ganaste un ascenso a jefe de turno... y el rencor de medio país.",
+    colorFondo: '#1c0a0a',
+    colorAcento: '#c23b3b',
+    colorTexto: '#f2d9d9',
+    icono: 'rejas'
+  },
+  JUSTICIA: {
+    titulo: "INSPECTOR EJEMPLAR",
+    sub: "— FINAL VERDADERO —",
+    desc: "Evaluaste cada caso con criterio, sin dejarte tentar por la plata ni endurecerte con el poder. La frontera nunca estuvo tan segura ni tan justa.",
+    colorFondo: '#0a141f',
+    colorAcento: '#4fa3d1',
+    colorTexto: '#dcecf5',
+    icono: 'medalla'
+  },
+  MEDIOCRE: {
+    titulo: "OTRO DÍA MÁS",
+    sub: "— FINAL NEUTRO —",
+    desc: "Ni corrupto ni ejemplar: cometiste errores de criterio que nadie va a recordar. Mañana hay otro turno, y otra chance de hacerlo mejor.",
+    colorFondo: '#131313',
+    colorAcento: '#9a9a9a',
+    colorTexto: '#dedede',
+    icono: 'reloj'
+  }
+};
+function fcA(hexStr, a) {
+  let c = color(hexStr);
+  fill(red(c), green(c), blue(c), a);
+}
+function dibujarCierre() {
+  if (!finalRevelado) {
+    finalActual = determinarFinal();
+    finalRevelado = true;
+    // Cada final tiene su propio efecto de sonido según lo que pasó en la partida.
+    playSound('final_' + finalActual);
+  }
+  framesEnCierre++;
+  let f = DATA_FINALES[finalActual];
+  let entrada = constrain(framesEnCierre / 25, 0, 1);
+  push();
+  rectMode(CORNER);
+  fc(f.colorFondo);
+  rect(0, 0, 800, 600);
+  dibujarFondoFinal(finalActual, f);
+  // encabezado tipo videojuego
+  push();
+  noStroke();
+  fcA('#000000', 90);
+  rect(0, 38, 800, 132);
+  let pulso = 1 + sin(frameCount * 0.06) * 0.025;
+  translate(400, 60);
+  scale(pulso);
+  textAlign(CENTER, TOP);
+  textStyle(BOLD);
+  textSize(12);
+  fcA(f.colorAcento, 255 * entrada);
+  text(f.sub, 0, 0);
+  textSize(34);
+  fcA(f.colorTexto, 255 * entrada);
+  text(f.titulo, 0, 18);
+  pop();
+  // icono central animado
+  push();
+  translate(400, 235);
+  let escalaIcono = constrain((framesEnCierre - 8) / 18, 0, 1);
+  scale(escalaIcono);
+  dibujarIconoFinal(finalActual, f);
+  pop();
+  // descripcion del final
+  noStroke();
+  fcA(f.colorTexto, 255 * entrada);
+  textAlign(CENTER, TOP);
+  textStyle(NORMAL);
+  textSize(11);
+  text(f.desc, 190, 328, 420, 80);
+  // metricas del turno
+  dibujarDocumentoBase(180, 418, 440, 122, "MÉTRICAS DEL TURNO");
+  fc(PAL.docTexto);
+  textAlign(LEFT, TOP);
+  textSize(10);
+  text("• Inspecciones Correctas: " + aciertos + " / " + personajes.length, 200, 450);
+  text("• Errores de Evaluación: " + errores, 200, 472);
+  text("• Detenciones Injustas: " + detencionesInjustas, 200, 494);
+  text("• Sobornos Aceptados: " + sobornosAceptados, 420, 450);
+  text("• Dejados Pasar: " + decisionesDejarPasar, 420, 472);
+  text("• Denegados/Detenidos: " + decisionesConfiscarDetener, 420, 494);
+  if (dibujarBotonFicha(270, 552, 260, 38, "NUEVO TURNO", f.colorAcento)) {
+    cambiarPantalla("PORTADA");
+  }
+  pop();
+}
+function dibujarFondoFinal(id, f) {
+  push();
+  noStroke();
+  if (id === "CORRUPTO") {
+    // billetes y monedas cayendo suavemente
+    for (let i = 0; i < 10; i++) {
+      let seed = i * 137.5;
+      let x = (seed * 3.1 + frameCount * (0.4 + (i % 3) * 0.15)) % 860 - 30;
+      let y = (seed * 5.7 + frameCount * (1.2 + (i % 4) * 0.3)) % 660 - 30;
+      fcA(f.colorAcento, 60);
+      ellipse(x, y, 14, 14);
+    }
+  } else if (id === "TIRANO") {
+    // barras de celda semitransparentes en todo el fondo
+    stroke(0, 0, 0, 120);
+    strokeWeight(10);
+    for (let x = -20; x < 820; x += 60) {
+      line(x, 0, x, 600);
+    }
+    noStroke();
+    let parpadeo = (frameCount % 50 < 6) ? 40 : 0;
+    fcA(f.colorAcento, parpadeo);
+    rect(0, 0, 800, 600);
+  } else if (id === "JUSTICIA") {
+    // rayos de luz suaves detras del titulo
+    for (let i = 0; i < 6; i++) {
+      let a = (frameCount * 0.002 + i * (TWO_PI / 6));
+      fcA(f.colorAcento, 18);
+      push();
+      translate(400, 235);
+      rotate(a);
+      rect(-3, -260, 6, 520);
+      pop();
+    }
+  } else {
+    // textura plana con leve viñeta, sin adornos
+    fcA('#000000', 40);
+    rect(0, 0, 800, 600);
+  }
+  pop();
+}
+function dibujarIconoFinal(id, f) {
+  noStroke();
+  if (id === "CORRUPTO") dibujarIconoMonedas(f);
+  else if (id === "TIRANO") dibujarIconoRejas(f);
+  else if (id === "JUSTICIA") dibujarIconoMedalla(f);
+  else dibujarIconoReloj(f);
+}
+function dibujarIconoMonedas(f) {
+  push();
+  for (let i = 0; i < 4; i++) {
+    let yOff = -i * 11;
+    fc('#3a2c0a');
+    ellipse(2, yOff + 4, 72, 24);
+    fc(f.colorAcento);
+    ellipse(0, yOff, 72, 24);
+    fc('#fff5d6');
+    ellipse(0, yOff - 2, 72, 10);
+  }
+  let brillo = (sin(frameCount * 0.1) + 1) / 2;
+  fill(255, 255, 255, brillo * 180);
+  ellipse(-16, -46, 12, 12);
+  pop();
+}
+function dibujarIconoRejas(f) {
+  push();
+  fc('#050505');
+  rect(-55, -55, 110, 110, 4);
+  let parpadeo = (frameCount % 40 < 20) ? 220 : 90;
+  fill(red(color(f.colorAcento)), green(color(f.colorAcento)), blue(color(f.colorAcento)), parpadeo);
+  ellipse(0, 0, 26, 26);
+  stroke(20, 20, 20);
+  strokeWeight(7);
+  for (let i = -40; i <= 40; i += 16) {
+    line(i, -50, i, 50);
+  }
+  noStroke();
+  pop();
+}
+function dibujarIconoMedalla(f) {
+  push();
+  fc('#2c5f82');
+  triangle(-16, 0, 0, 55, 6, 0);
+  fc('#1d4560');
+  triangle(16, 0, 0, 55, -6, 0);
+  let pulso = 30 + sin(frameCount * 0.08) * 15;
+  fill(255, 255, 255, pulso);
+  ellipse(0, -6, 100, 100);
+  fc('#8a6a1e');
+  ellipse(0, -6, 78, 78);
+  fc(f.colorAcento);
+  ellipse(0, -6, 62, 62);
+  fc('#ffffff');
+  dibujarEstrella(0, -6, 10, 22, 5);
+  pop();
+}
+function dibujarIconoReloj(f) {
+  push();
+  fc('#2b2b2b');
+  ellipse(0, 0, 90, 90);
+  fc('#111111');
+  ellipse(0, 0, 78, 78);
+  stroke('#cfcfcf');
+  strokeWeight(2);
+  let a1 = frameCount * 0.02;
+  let a2 = frameCount * 0.002;
+  line(0, 0, cos(a1) * 28, sin(a1) * 28);
+  line(0, 0, cos(a2) * 18, sin(a2) * 18);
+  noStroke();
+  fc('#cfcfcf');
+  ellipse(0, 0, 5, 5);
+  pop();
+}
+function dibujarEstrella(x, y, radioInterno, radioExterno, npuntas) {
+  let angulo = TWO_PI / npuntas;
+  let mitadAngulo = angulo / 2.0;
+  beginShape();
+  for (let a = -PI / 2; a < TWO_PI - PI / 2; a += angulo) {
+    vertex(x + cos(a) * radioExterno, y + sin(a) * radioExterno);
+    vertex(x + cos(a + mitadAngulo) * radioInterno, y + sin(a + mitadAngulo) * radioInterno);
+  }
+  endShape(CLOSE);
+}
+// =============================================================================
+// 12. AUXILIARES DE RENDERIZADO
+// =============================================================================
+function dibujarDocumentoBase(x, y, w, h, titulo) {
+  push();
+  translate(x, y);
+  fc('#080808');
+  rect(4, 4, w, h);
+  fc(PAL.docFondo);
+  sc(PAL.docBorde);
+  strokeWeight(2);
+  rect(0, 0, w, h);
+  if (titulo) {
+    fc(PAL.docFondoSecundario);
+    rect(0, 0, w, 26);
+    line(0, 26, w, 26);
+    noStroke();
+    fc(PAL.docTexto);
+    textSize(9);
+    textStyle(BOLD);
+    textAlign(CENTER, CENTER);
+    text(titulo, w / 2, 13);
+  }
+  dibujarTexturaDocumento(w, h, hashCadena(titulo || 'doc') + w * 3 + h * 7);
+  pop();
+}
+// Pseudo-random determinístico: mismo seed siempre da el mismo valor, así
+// la textura del papel no titila cuadro a cuadro (el draw loop corre a
+// 60fps y un random() normal ahí se vería como ruido parpadeando).
+function seedRandom(seed) {
+  let x = Math.sin(seed) * 10000;
+  return x - Math.floor(x);
+}
+function hashCadena(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = (h * 31 + str.charCodeAt(i)) % 100000;
+  }
+  return h;
+}
+// Textura sutil de "documento usado": ruido de papel, un par de manchas
+// de tinta viejas y un doblez en una esquina. Todo determinístico según
+// el seed para que se mantenga estable entre cuadros.
+function dibujarTexturaDocumento(w, h, seed) {
+  push();
+  noStroke();
+  // Ruido de papel: puntitos casi imperceptibles.
+  const nPuntos = 55;
+  for (let i = 0; i < nPuntos; i++) {
+    let rx = seedRandom(seed + i * 3.17) * w;
+    let ry = seedRandom(seed + i * 7.91) * h;
+    let ralpha = 6 + seedRandom(seed + i * 1.53) * 9;
+    fcA('#000000', ralpha);
+    rect(rx, ry, 1, 1);
+  }
+  // Una o dos manchas de tinta vieja, como salpicaduras de birome.
+  const nManchas = 1 + Math.floor(seedRandom(seed + 99) * 2);
+  for (let m = 0; m < nManchas; m++) {
+    let mx = seedRandom(seed + m * 41.3 + 11) * w;
+    let my = seedRandom(seed + m * 23.7 + 5) * h;
+    let baseR = 3 + seedRandom(seed + m * 13.1) * 4;
+    fcA('#1c1006', 24);
+    for (let k = 0; k < 5; k++) {
+      let ang = seedRandom(seed + m * 7 + k * 3.3) * TWO_PI;
+      let dist = seedRandom(seed + m * 5 + k * 9.1) * baseR;
+      ellipse(mx + cos(ang) * dist, my + sin(ang) * dist, baseR - k * 0.4, baseR - k * 0.4);
+    }
+  }
+  // Doblez sutil en una esquina, como si el papel hubiera sido doblado
+  // y desdoblado muchas veces.
+  const esquina = Math.floor(seedRandom(seed + 500) * 4);
+  const fw = 20, fh = 20;
+  let cx, cy;
+  if (esquina === 0) { cx = 0; cy = 0; }
+  else if (esquina === 1) { cx = w; cy = 0; }
+  else if (esquina === 2) { cx = 0; cy = h; }
+  else { cx = w; cy = h; }
+  const sxF = (cx === 0) ? 1 : -1;
+  const syF = (cy === 0) ? 1 : -1;
+  push();
+  translate(cx, cy);
+  fcA('#000000', 26);
+  triangle(0, 0, sxF * fw, 0, 0, syF * fh);
+  fcA('#ffffff', 16);
+  triangle(sxF * fw, 0, 0, syF * fh, sxF * fw * 0.5, syF * fh * 0.5);
+  pop();
+  pop();
+}
+function dibujarGuardiaPixel(x, y) {
+  push();
+  translate(x, y);
+  noStroke();
+  fc('#121712');
+  rect(-6, -15, 12, 25);
+  fc('#222d21');
+  rect(-7, -22, 14, 8);
+  fc('#000');
+  rect(4, -10, 3, 20);
+  pop();
+}
+function dibujarBotonFicha(x, y, w, h, texto, colorBase, offX = 0, offY = 0) {
+  let hover = !dniZoomAbierto && (mouseX >= x + offX && mouseX <= x + offX + w &&
+               mouseY >= y + offY && mouseY <= y + offY + h);
+  push();
+  translate(x, y);
+  fc('#0a0a0a');
+  rect(3, 3, w, h);
+  fc(hover ? '#ffffff' : colorBase);
+  sc(PAL.docBorde);
+  strokeWeight(2);
+  rect(0, 0, w, h, 2);
+  fc(hover ? '#000000' : '#ffffff');
+  noStroke();
+  textSize(9);
+  textStyle(BOLD);
+  textAlign(CENTER, CENTER);
+  text(texto, w / 2, h / 2);
+  pop();
+  return hover && clicRegistrado && !dniZoomAbierto;
+}
+function dibujarBotonSello(x, y, w, h, texto, colorSello, offX = 0, offY = 0) {
+  let hover = !dniZoomAbierto && (mouseX >= x + offX && mouseX <= x + offX + w &&
+               mouseY >= y + offY && mouseY <= y + offY + h);
+  push();
+  translate(x, y);
+  fc(hover ? colorSello : PAL.docFondo);
+  sc(colorSello);
+  strokeWeight(2.5);
+  rect(0, 0, w, h, 2);
+  fc(hover ? '#ffffff' : colorSello);
+  noStroke();
+  textSize(11);
+  textStyle(BOLD);
+  textAlign(CENTER, CENTER);
+  text(texto, w / 2, h / 2);
+  pop();
+  return hover && clicRegistrado && !dniZoomAbierto;
+}
+// Medidor de reputación en pantalla, siempre visible durante el turno.
+// Se calcula en vivo con aciertos/errores acumulados hasta el momento,
+// no solo al cerrar el turno, para dar feedback inmediato de cómo viene
+// jugando el jugador.
+function dibujarMedidorReputacion() {
+  const total = aciertos + errores;
+  const pct = total === 0 ? 1 : aciertos / total;
+  const bx = 696, by = 12, bw = 92, bh = 34;
+  push();
+  rectMode(CORNER);
+  noStroke();
+  fc('#0a0a0a');
+  rect(bx + 2, by + 2, bw, bh, 3);
+  fc(PAL.docFondo);
+  sc(PAL.docBorde);
+  strokeWeight(1.5);
+  rect(bx, by, bw, bh, 3);
+  noStroke();
+  fc(PAL.docTexto);
+  textAlign(LEFT, TOP);
+  textStyle(BOLD);
+  textSize(6.5);
+  text('REPUTACIÓN', bx + 6, by + 4);
+  const barX = bx + 6, barY = by + 15, barW = bw - 12, barH = 9;
+  fc('#000000');
+  rect(barX, barY, barW, barH, 2);
+  let colorBarra;
+  if (pct >= 0.7) colorBarra = PAL.selloVerde;
+  else if (pct >= 0.4) colorBarra = '#d99a2b';
+  else colorBarra = PAL.selloRojo;
+  // Cuando la reputación está en zona de riesgo, la barra late suave
+  // para meter algo de tensión, sin ser una alarma exagerada.
+  let alfaBarra = 255;
+  if (pct < 0.4 && total > 0) {
+    alfaBarra = 170 + sin(frameCount * 0.15) * 65;
+  }
+  fcA(colorBarra, alfaBarra);
+  rect(barX + 1, barY + 1, max(0, (barW - 2) * pct), barH - 2, 1);
+  noStroke();
+  fc(PAL.docTexto);
+  textAlign(RIGHT, TOP);
+  textStyle(BOLD);
+  textSize(7);
+  text(Math.round(pct * 100) + '%', bx + bw - 6, by + 4);
+  pop();
+}
+function dibujarEfectoVineta() {
+  noFill();
+  stroke(0, 0, 0, 160);
+  strokeWeight(20);
+  rect(0, 0, 800, 600);
+  noStroke();
+}
+// =============================================================================
+// 13. SISTEMA DE DNI (tarjeta deslizable e inspeccionable)
+// =============================================================================
+function dibujarTarjetaDNI(x, y, w, h, datos) {
+  push();
+  translate(x, y);
+  rectMode(CORNER);
+  textFont('Courier New');
+  textStyle(BOLD);
+  // 1. Tarjeta base escalonada (Pixel Art)
+  noStroke();
+  fill(50, 70, 90);
+  rect(4, 0, w - 8, h);
+  rect(0, 4, w, h - 8);
+  fill(120, 150, 170);
+  rect(4, 4, w - 8, h - 8);
+  fill(170, 200, 218);
+  rect(6, 6, w - 12, h - 12);
+  // 2. Encabezado Superior
+  fill(20, 30, 45);
+  textAlign(CENTER, TOP);
+  textSize(w * 0.038);
+  text("REPUBLICA ARGENTINA", w * 0.5, h * 0.07);
+  textSize(w * 0.032);
+  text("DNI", w * 0.5, h * 0.16);
+  dibujarBanderaPixel(w * 0.05, h * 0.07, w * 0.08, h * 0.08);
+  dibujarBanderaPixel(w * 0.87, h * 0.07, w * 0.08, h * 0.08);
+  // 3. Recuadro de Fotografía
+  let fotoX = w * 0.05;
+  let fotoY = h * 0.25;
+  let fotoW = w * 0.32;
+  let fotoH = h * 0.54;
+  fill(50, 70, 90);
+  rect(fotoX, fotoY, fotoW, fotoH);
+  fill(210, 226, 236);
+  let innerX = fotoX + 3;
+  let innerY = fotoY + 3;
+  let innerW = fotoW - 6;
+  let innerH = fotoH - 6;
+  rect(innerX, innerY, innerW, innerH);
+  if (datos.dibujarAvatar) {
+    datos.dibujarAvatar(innerX, innerY, innerW, innerH);
+  }
+  // 4. Campos de Texto
+  fill(20, 30, 45);
+  textAlign(LEFT, TOP);
+  let textX = w * 0.40;
+  let textY = h * 0.25;
+  let lineSpacing = h * 0.095;
+  textSize(w * 0.032);
+  text(datos.nombre, textX, textY);
+  textSize(w * 0.026);
+  let startExtraY = textY + (datos.nombre.includes('\n') ? lineSpacing * 2.0 : lineSpacing * 1.2);
+  text(`VENC: ${datos.vencimiento}`, textX, startExtraY);
+  text(`ID: ${datos.idNumber}`, textX, startExtraY + lineSpacing);
+  text(`SEXO: ${datos.sexo}`, textX, startExtraY + lineSpacing * 2);
+  text(`CIVIL: ${datos.estadoCivil}`, textX, startExtraY + lineSpacing * 3);
+  // 5. Pie de Tarjeta
+  textSize(w * 0.028);
+  text(datos.dniPie, w * 0.05, h * 0.85);
+  dibujarCodigoBarrasPixel(w * 0.58, h * 0.82, w * 0.37, h * 0.12);
+  pop();
+}
+function dibujarBanderaPixel(x, y, w, h) {
+  push();
+  noStroke();
+  fill(115, 172, 222);
+  rect(x, y, w, h);
+  fill(255);
+  rect(x, y + Math.floor(h / 3), w, Math.floor(h / 3));
+  fill(225, 175, 55);
+  rect(x + Math.floor(w / 2) - 1, y + Math.floor(h / 3), 3, 3);
+  pop();
+}
+function dibujarCodigoBarrasPixel(x, y, w, h) {
+  push();
+  fill(20, 30, 45);
+  noStroke();
+  let bars = 22;
+  let bWidth = w / bars;
+  for (let i = 0; i < bars; i++) {
+    if (i % 2 === 0 || i % 5 === 0) {
+      rect(Math.floor(x + i * bWidth), y, Math.ceil(bWidth * 0.8), h);
+    }
+  }
+  pop();
+}
+// -------------------------------------------------------------
+// AVATARES DE DNI (0 a W y 0 a H INTERNOS)
+// -------------------------------------------------------------
+function dibujarKevinPixel(x, y, w, h) {
+  push();
+  translate(x, y);
+  noStroke();
+  fill(25, 60, 110);
+  rect(0, h * 0.6, w, h * 0.4);
+  fill(220, 170, 40);
+  rect(w * 0.35, h * 0.6, w * 0.3, h * 0.4);
+  fill(245, 210, 185);
+  rect(w * 0.2, h * 0.25, w * 0.6, h * 0.45);
+  fill(25, 60, 110);
+  rect(w * 0.15, h * 0.1, w * 0.7, h * 0.2);
+  rect(w * 0.05, h * 0.25, w * 0.9, h * 0.08);
+  fill(20, 30, 45);
+  rect(w * 0.3, h * 0.42, w * 0.12, h * 0.08);
+  rect(w * 0.58, h * 0.42, w * 0.12, h * 0.08);
+  rect(w * 0.38, h * 0.58, w * 0.24, h * 0.06);
+  pop();
+}
+function dibujarTomasPixel(x, y, w, h) {
+  push();
+  translate(x, y);
+  noStroke();
+  fill(255);
+  rect(0, h * 0.6, w, h * 0.4);
+  fill(20, 30, 45);
+  rect(w * 0.45, h * 0.6, w * 0.1, h * 0.4);
+  fill(70, 40, 25);
+  rect(w * 0.15, h * 0.1, w * 0.7, h * 0.25);
+  fill(245, 210, 185);
+  rect(w * 0.2, h * 0.25, w * 0.6, h * 0.45);
+  fill(20, 30, 45);
+  rect(w * 0.2, h * 0.38, w * 0.26, h * 0.16);
+  rect(w * 0.54, h * 0.38, w * 0.26, h * 0.16);
+  rect(w * 0.46, h * 0.42, w * 0.08, h * 0.06);
+  rect(w * 0.38, h * 0.58, w * 0.24, h * 0.06);
+  pop();
+}
+function dibujarRosaPixel(x, y, w, h) {
+  push();
+  translate(x, y);
+  noStroke();
+  fill(240, 220, 210);
+  rect(0, h * 0.6, w, h * 0.4);
+  fill(200, 100, 120);
+  rect(w * 0.2, h * 0.75, w * 0.15, h * 0.15);
+  rect(w * 0.65, h * 0.75, w * 0.15, h * 0.15);
+  fill(200, 200, 205);
+  rect(w * 0.3, h * 0.05, w * 0.4, h * 0.2);
+  rect(w * 0.1, h * 0.18, w * 0.8, h * 0.3);
+  fill(245, 210, 185);
+  rect(w * 0.2, h * 0.28, w * 0.6, h * 0.4);
+  fill(50, 70, 90);
+  rect(w * 0.22, h * 0.38, w * 0.24, h * 0.14);
+  rect(w * 0.54, h * 0.38, w * 0.24, h * 0.14);
+  fill(210, 226, 236);
+  rect(w * 0.26, h * 0.42, w * 0.16, h * 0.08);
+  rect(w * 0.58, h * 0.42, w * 0.16, h * 0.08);
+  fill(255);
+  rect(w * 0.2, h * 0.62, w * 0.6, h * 0.06);
+  pop();
+}
+function dibujarBalthazarPixel(x, y, w, h) {
+  push();
+  translate(x, y);
+  noStroke();
+  fill(45, 15, 25);
+  rect(0, h * 0.5, w, h * 0.5);
+  fill(35, 10, 20);
+  rect(w * 0.1, h * 0.1, w * 0.8, h * 0.5);
+  fill(10, 5, 10);
+  rect(w * 0.2, h * 0.2, w * 0.6, h * 0.35);
+  fill(220, 180, 50);
+  rect(w * 0.4, h * 0.65, w * 0.2, h * 0.2);
+  fill(20, 30, 45);
+  rect(w * 0.46, h * 0.71, w * 0.08, h * 0.08);
+  pop();
+}
+function dibujarMilagrosPixel(x, y, w, h) {
+  push();
+  translate(x, y);
+  noStroke();
+  fill(235, 205, 120);
+  rect(w * 0.1, h * 0.15, w * 0.8, h * 0.55);
+  fill(180, 70, 130);
+  rect(w * 0.15, h * 0.15, w * 0.7, h * 0.12);
+  fill(245, 210, 185);
+  rect(w * 0.2, h * 0.25, w * 0.6, h * 0.45);
+  fill(70, 50, 110);
+  rect(0, h * 0.62, w, h * 0.38);
+  fill(20, 30, 45);
+  rect(w * 0.3, h * 0.4, w * 0.1, h * 0.08);
+  rect(w * 0.6, h * 0.4, w * 0.1, h * 0.08);
+  fill(200, 90, 100);
+  rect(w * 0.38, h * 0.56, w * 0.24, h * 0.06);
+  pop();
+}
+function dibujarMalcolmPixel(x, y, w, h) {
+  push();
+  translate(x, y);
+  noStroke();
+  fill(120, 180, 110);
+  rect(0, h * 0.6, w, h * 0.4);
+  fill(20, 30, 45);
+  rect(w * 0.4, h * 0.68, w * 0.2, h * 0.2);
+  fill(30, 30, 35);
+  rect(w * 0.1, h * 0.08, w * 0.8, h * 0.25);
+  rect(w * 0.05, h * 0.18, w * 0.15, h * 0.12);
+  rect(w * 0.8, h * 0.18, w * 0.15, h * 0.12);
+  fill(245, 210, 185);
+  rect(w * 0.2, h * 0.25, w * 0.6, h * 0.45);
+  fill(20, 30, 45);
+  rect(w * 0.22, h * 0.38, w * 0.24, h * 0.16);
+  rect(w * 0.54, h * 0.38, w * 0.24, h * 0.16);
+  rect(w * 0.46, h * 0.42, w * 0.08, h * 0.06);
+  fill(210, 226, 236);
+  rect(w * 0.26, h * 0.42, w * 0.16, h * 0.08);
+  rect(w * 0.58, h * 0.42, w * 0.16, h * 0.08);
+  fill(20, 30, 45);
+  rect(w * 0.38, h * 0.58, w * 0.24, h * 0.06);
+  pop();
+}
+// -------------------------------------------------------------
+// ANIMACIÓN, CLICK Y ZOOM DE LA TARJETA DE DNI
+// -------------------------------------------------------------
+// Rectángulo (en coordenadas absolutas del canvas) donde queda apoyado
+// el DNI sobre el mostrador de la cabina, considerando el deslizamiento.
+function obtenerRectDNIEnMostrador() {
+  return {
+    x: 20 + dniOffsetX, // local dentro de dibujarCabinaVentanilla -> se suma el translate(0,160) afuera
+    y: 340,
+    w: 110,
+    h: 70
+  };
+}
+function actualizarDeslizamientoDNI() {
+  if (pantalla === "FASE1" && charOffsetX > -20) {
+    dniOffsetX = lerp(dniOffsetX, 0, 0.07);
+    if (!dniSonidoDeslizado && dniOffsetX > -3) {
+      dniSonidoDeslizado = true;
+      playSound('drop');
+    }
+  }
+}
+// Dibuja el DNI sobre el mostrador (llamar desde dentro de dibujarCabinaVentanilla,
+// ya trasladado a sus coordenadas locales translate(0,160)).
+function dibujarDNIEnMostrador(p, charIdxActual) {
+  let r = obtenerRectDNIEnMostrador();
+  let datos = datosDNI[charIdxActual];
+  if (!datos) return;
+  // Sombra de la tarjeta
+  noStroke();
+  fill(0, 0, 0, 90);
+  rect(r.x + 3, r.y + 4, r.w, r.h);
+  // Hover (solo una vez que terminó de deslizarse y el modal no está abierto)
+  let absX = r.x; // dentro de dibujarCabinaVentanilla ya se hizo translate(0,160)
+  let absY = r.y + 160;
+  let asentada = dniOffsetX > -3;
+  let hover = asentada && !dniZoomAbierto &&
+    mouseX >= absX && mouseX <= absX + r.w &&
+    mouseY >= absY && mouseY <= absY + r.h;
+  if (hover) {
+    noFill();
+    stroke(255, 230, 120);
+    strokeWeight(2);
+    rect(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 2);
+    noStroke();
+  }
+  // AURELIO (índice 4, "El Encapuchado") porta el permiso de la secta en vez del DNI oficial.
+  // En el mostrador (tarjeta chica) se usa la versión "mini": el certificado completo
+  // está diseñado a 880x1202px y a este tamaño (~110x70) queda demasiado reducido para
+  // verse (texto y trazos sub-píxel). El detalle completo se reserva para el zoom.
+  if (charIdxActual === 4) {
+    dibujarPermisoBalthazarMini(r.x, r.y, r.w, r.h);
+  } else {
+    dibujarTarjetaDNI(r.x, r.y, r.w, r.h, datos);
+  }
+}
+// Overlay de inspección cercana del DNI (se dibuja al final, sobre todo lo demás).
+function dibujarZoomDNI() {
+  if (!dniZoomAbierto) return;
+  let datos = datosDNI[charIndex];
+  if (!datos) return;
+  push();
+  fill(0, 0, 0, 190);
+  noStroke();
+  rect(0, 0, 800, 600);
+  let cw = 480;
+  let ch = 310;
+  let cx = (800 - cw) / 2;
+  let cy = (600 - ch) / 2;
+  fill(0, 0, 0, 120);
+  rect(cx + 6, cy + 8, cw, ch);
+  if (charIndex === 4) {
+    dibujarPermisoBalthazar(cx, cy, cw, ch);
+  } else {
+    dibujarTarjetaDNI(cx, cy, cw, ch, datos);
+  }
+  fill('#e5dec9');
+  textSize(11);
+  textStyle(BOLD);
+  textAlign(CENTER, CENTER);
+  text("CLICK / TOCÁ / [B] / [ESC] PARA CERRAR", 400, cy + ch + 26);
+  pop();
+  // El cierre ya NO se maneja acá: vive en cerrarZoomSiEstaAbierto(), llamada
+  // desde mousePressed / touchStarted / keyPressed, para evitar que el mismo
+  // click que abre el modal lo vuelva a cerrar en el mismo frame.
+}
+// =============================================================================
+// 14. PERMISO DE LA SECTA (reemplaza el DNI de AURELIO / "Balthazar el Iluminado")
+// =============================================================================
+// Versión reducida y legible del permiso para la tarjeta chica del mostrador
+// (110x70 aprox). No es el certificado completo escalado -- a ese tamaño el
+// detalle original se vuelve ilegible -- sino un diseño propio simplificado
+// que igual se distingue claramente de un DNI común. El certificado completo
+// se ve al hacer zoom, vía dibujarPermisoBalthazar().
+function dibujarPermisoBalthazarMini(x, y, w, h) {
+  push();
+  translate(x, y);
+  rectMode(CORNER);
+  // pergamino con sombra propia
+  noStroke();
+  fill("#d0bd92");
+  rect(2, 3, w - 3, h - 4, 2);
+  fill("#f3e7bd");
+  rect(0, 0, w - 3, h - 4, 2);
+  // marco simple
+  noFill();
+  stroke("#88754e");
+  strokeWeight(1.5);
+  rect(3, 3, w - 9, h - 10, 1);
+  noStroke();
+  // sello dorado circular (esquina inferior derecha)
+  push();
+  translate(w * 0.78, h * 0.66);
+  let rSello = h * 0.34;
+  fill("#b67729");
+  ellipse(0, 0, rSello, rSello);
+  fill("#e2a83f");
+  ellipse(0, 0, rSello * 0.72, rSello * 0.72);
+  fill("#d48526");
+  ellipse(0, 0, rSello * 0.34, rSello * 0.34);
+  pop();
+  // ojo triangular (símbolo de la secta), esquina inferior izquierda
+  push();
+  translate(w * 0.16, h * 0.68);
+  stroke("#1c1712");
+  strokeWeight(1.2);
+  noFill();
+  let tw = w * 0.16;
+  let th = h * 0.26;
+  triangle(-tw, th * 0.55, 0, -th * 0.6, tw, th * 0.55);
+  noStroke();
+  fill("#1c1712");
+  ellipse(0, th * 0.12, tw * 0.35, tw * 0.35);
+  pop();
+  // texto
+  fill(PAL.docTexto);
+  noStroke();
+  textFont('Courier New');
+  textStyle(BOLD);
+  textAlign(CENTER, TOP);
+  textSize(h * 0.135);
+  text("PERMISO", w * 0.5, h * 0.1);
+  textSize(h * 0.1);
+  text("SECTA OCULTA", w * 0.5, h * 0.28);
+  pop();
+}
+// Punto de entrada: escala y centra el certificado completo dentro de la caja
+// (x, y, w, h) que use el llamador (pensado para el zoom grande), sin deformarlo.
+function dibujarPermisoBalthazar(x, y, w, h) {
+  push();
+  let escala = min(w / 880, h / 1202);
+  let dx = x + (w - 880 * escala) / 2;
+  let dy = y + (h - 1202 * escala) / 2;
+  translate(dx, dy);
+  scale(escala);
+  dibujarPapelPermiso();
+  dibujarMarcosPermiso();
+  dibujarEncabezadoPermiso();
+  dibujarRetratoPermiso();
+  dibujarTextoPrincipalPermiso();
+  dibujarSimbolosInferioresPermiso();
+  pop();
+}
+// ==================================================
+// PAPEL
+// ==================================================
+function dibujarPapelPermiso() {
+  noStroke();
+  // sombra exterior
+  fill("#d0bd92");
+  rect(38, 40, 804, 1130);
+  // hoja principal
+  fill("#f3e7bd");
+  rect(47, 48, 786, 1114);
+  // irregularidades
+  fill("#d7c49b");
+  rect(38, 52, 12, 112);
+  rect(43, 188, 7, 70);
+  rect(40, 733, 10, 222);
+  rect(828, 52, 12, 326);
+  rect(823, 408, 9, 98);
+  rect(828, 730, 10, 222);
+  rect(49, 40, 50, 8);
+  rect(166, 40, 318, 8);
+  rect(552, 40, 280, 8);
+  rect(49, 1160, 300, 8);
+  rect(585, 1160, 247, 8);
+  // manchas
+  fill("#dfcfaa");
+  rect(63, 97, 20, 12);
+  rect(72, 113, 10, 12);
+  rect(164, 74, 15, 19);
+  rect(217, 99, 21, 8);
+  rect(61, 730, 12, 33);
+  rect(79, 747, 8, 14);
+  rect(91, 764, 10, 11);
+  rect(786, 418, 10, 7);
+  rect(796, 423, 6, 5);
+  rect(93, 1044, 11, 23);
+  rect(111, 1047, 8, 12);
+  rect(781, 1002, 14, 31);
+  rect(795, 1019, 7, 14);
+}
+// ==================================================
+// MARCOS
+// ==================================================
+function dibujarMarcosPermiso() {
+  noFill();
+  stroke("#88754e");
+  strokeWeight(4);
+  rect(61, 64, 758, 1073);
+  rect(75, 76, 730, 1049);
+  strokeWeight(5);
+  // esquina superior izquierda
+  line(63, 64, 63, 101);
+  line(63, 64, 100, 64);
+  line(75, 76, 75, 111);
+  line(75, 76, 112, 76);
+  line(91, 64, 91, 94);
+  line(63, 93, 93, 93);
+  // esquina superior derecha
+  line(818, 64, 818, 101);
+  line(781, 64, 818, 64);
+  line(805, 76, 805, 111);
+  line(768, 76, 805, 76);
+  line(790, 64, 790, 94);
+  line(790, 93, 818, 93);
+  // esquina inferior izquierda
+  line(63, 1137, 63, 1100);
+  line(63, 1137, 100, 1137);
+  line(75, 1125, 75, 1090);
+  line(75, 1125, 112, 1125);
+  line(91, 1137, 91, 1107);
+  line(63, 1107, 93, 1107);
+  // esquina inferior derecha
+  line(818, 1137, 818, 1100);
+  line(781, 1137, 818, 1137);
+  line(805, 1125, 805, 1090);
+  line(768, 1125, 805, 1125);
+  line(790, 1137, 790, 1107);
+  line(790, 1107, 818, 1107);
+}
+// ==================================================
+// ENCABEZADO
+// ==================================================
+function dibujarEncabezadoPermiso() {
+  fill(0);
+  noStroke();
+  textFont("monospace");
+  textStyle(BOLD);
+  textAlign(CENTER, CENTER);
+  textSize(43);
+  text("CERTIFICADO DE ACEPTACIÓN", 440, 143);
+  textSize(30);
+  text("REPÚBLICA ARGENTINA", 440, 197);
+}
+// ==================================================
+// RETRATO
+// ==================================================
+function dibujarRetratoPermiso() {
+  // fondo de la fotografía
+  noStroke();
+  fill("#d0d0cf");
+  rect(344, 237, 192, 248);
+  // cuerpo
+  fill("#100c10");
+  beginShape();
+  vertex(350, 483);
+  vertex(350, 430);
+  vertex(374, 408);
+  vertex(395, 395);
+  vertex(485, 395);
+  vertex(511, 411);
+  vertex(533, 432);
+  vertex(533, 483);
+  endShape(CLOSE);
+  // capucha
+  fill("#100d12");
+  beginShape();
+  vertex(363, 390);
+  vertex(363, 349);
+  vertex(375, 319);
+  vertex(384, 286);
+  vertex(406, 254);
+  vertex(433, 241);
+  vertex(459, 242);
+  vertex(484, 257);
+  vertex(500, 285);
+  vertex(509, 317);
+  vertex(518, 356);
+  vertex(518, 390);
+  vertex(501, 412);
+  vertex(479, 430);
+  vertex(448, 440);
+  vertex(418, 431);
+  vertex(390, 415);
+  endShape(CLOSE);
+  // borde rojo
+  noFill();
+  stroke("#731e25");
+  strokeWeight(5);
+  beginShape();
+  vertex(421, 281);
+  vertex(444, 276);
+  vertex(468, 282);
+  vertex(486, 301);
+  vertex(496, 331);
+  vertex(499, 363);
+  vertex(490, 389);
+  vertex(466, 415);
+  vertex(439, 426);
+  vertex(414, 416);
+  vertex(392, 394);
+  vertex(382, 366);
+  vertex(387, 333);
+  vertex(399, 305);
+  endShape();
+  // cadena
+  stroke("#aaa18c");
+  strokeWeight(3);
+  line(379, 408, 397, 429);
+  line(397, 429, 420, 442);
+  line(420, 442, 452, 447);
+  line(452, 447, 481, 438);
+  line(481, 438, 505, 414);
+  // puntos de la cadena
+  noStroke();
+  fill("#beb6a2");
+  let chainPts = [
+    [384, 414],
+    [394, 423],
+    [404, 431],
+    [416, 438],
+    [430, 444],
+    [444, 446],
+    [458, 443],
+    [472, 439],
+    [486, 430],
+    [498, 419]
+  ];
+  for (let p of chainPts) {
+    rect(p[0] - 3, p[1] - 3, 6, 6);
+  }
+  // medallón
+  noFill();
+  stroke("#b9b19d");
+  strokeWeight(3);
+  ellipse(439, 460, 31, 31);
+  ellipse(439, 460, 15, 15);
+}
+// ==================================================
+// TEXTO PRINCIPAL
+// ==================================================
+function dibujarTextoPrincipalPermiso() {
+  fill(0);
+  noStroke();
+  textFont("monospace");
+  textStyle(BOLD);
+  textAlign(CENTER, CENTER);
+  // título
+  textSize(43);
+  text("BALTHAZAR EL ILUMINADO", 440, 527);
+  // cuerpo
+  textSize(24);
+  textLeading(36);
+  text("Este documento confirma que Balthazar ha", 440, 600);
+  text("sido formalmente aceptado en la Venerable y", 440, 636);
+  text("Arcaica Secta de los Ocultos de Palermo.", 440, 672);
+  text("Ha demostrado una devoción absoluta y", 440, 708);
+  text("superado las pruebas ritualicas.", 440, 744);
+  text("Se le confiere el rango de Novicio Iniciado.", 440, 780);
+  // información inferior
+  textAlign(LEFT, CENTER);
+  textSize(24);
+  text("Lugar de Iniciación: Subterráneo 2,", 120, 862);
+  text("Buenos Aires", 120, 897);
+  text("Fecha: 15 de Mayo, 2024", 120, 932);
+}
+// ==================================================
+// ELEMENTOS INFERIORES
+// ==================================================
+function dibujarSimbolosInferioresPermiso() {
+  dibujarSelloArgentinoPermiso();
+  dibujarSimboloOjoPermiso();
+  dibujarSelloDoradoPermiso();
+  fill(0);
+  noStroke();
+  textFont("monospace");
+  textStyle(BOLD);
+  textSize(25);
+  textAlign(CENTER, CENTER);
+  text("Signatura", 221, 1110);
+  text("Signatura", 500, 1110);
+  stroke(0);
+  strokeWeight(4);
+  line(115, 1083, 326, 1083);
+  line(377, 1083, 588, 1083);
+}
+// ==================================================
+// SELLO ARGENTINO
+// ==================================================
+function dibujarSelloArgentinoPermiso() {
+  push();
+  translate(195, 1016);
+  rotate(-0.17);
+  // marco
+  stroke("#4779aa");
+  strokeWeight(4);
+  fill("#f1ead1");
+  rect(-72, -58, 155, 112);
+  // franjas
+  noStroke();
+  fill("#74add7");
+  rect(-66, -51, 143, 20);
+  rect(-66, 22, 143, 20);
+  // sol
+  fill("#f2ca48");
+  ellipse(5, -4, 37, 37);
+  // rayos
+  stroke("#c98b2b");
+  strokeWeight(3);
+  for (let a = 0; a < TWO_PI; a += TWO_PI / 16) {
+    let x1 = 5 + cos(a) * 22;
+    let y1 = -4 + sin(a) * 22;
+    let x2 = 5 + cos(a) * 34;
+    let y2 = -4 + sin(a) * 34;
+    line(x1, y1, x2, y2);
+  }
+  // texto
+  noStroke();
+  fill("#4c6a92");
+  textFont("monospace");
+  textStyle(BOLD);
+  textSize(20);
+  textAlign(CENTER, CENTER);
+  text("LA LOGIA", 5, 39);
+  pop();
+}
+// ==================================================
+// OJO TRIANGULAR
+// ==================================================
+function dibujarSimboloOjoPermiso() {
+  push();
+  translate(489, 1017);
+  // triángulo
+  stroke(0);
+  strokeWeight(5);
+  noFill();
+  triangle(-69, 53, 0, -65, 69, 53);
+  // líneas internas
+  strokeWeight(2);
+  for (let i = -45; i < 48; i += 12) {
+    line(i, 38, i + 18, 11);
+  }
+  // ojo
+  strokeWeight(4);
+  beginShape();
+  vertex(-34, 5);
+  // p5.js v2: bezierVertex ahora toma un punto de control por llamada
+  // (antes se podían pasar los 2 puntos de control + ancla juntos).
+  bezierVertex(-17, -10);
+  bezierVertex(16, -10);
+  bezierVertex(34, 5);
+  bezierVertex(16, 20);
+  bezierVertex(-17, 20);
+  bezierVertex(-34, 5);
+  endShape();
+  // pupila
+  ellipse(0, 5, 18, 18);
+  fill(0);
+  ellipse(0, 5, 7, 7);
+  pop();
+}
+// ==================================================
+// SELLO DORADO
+// ==================================================
+function dibujarSelloDoradoPermiso() {
+  push();
+  translate(711, 1020);
+  noStroke();
+  // cinta
+  fill("#191015");
+  rect(-44, 60, 28, 108);
+  rect(19, 60, 28, 108);
+  fill("#a6223c");
+  rect(-36, 67, 14, 84);
+  rect(27, 67, 14, 84);
+  // borde negro pixelado
+  fill("#050505");
+  beginShape();
+  vertex(-25, -85);
+  vertex(7, -85);
+  vertex(7, -75);
+  vertex(41, -75);
+  vertex(41, -62);
+  vertex(65, -62);
+  vertex(65, -39);
+  vertex(79, -39);
+  vertex(79, -10);
+  vertex(91, -10);
+  vertex(91, 22);
+  vertex(78, 22);
+  vertex(78, 48);
+  vertex(62, 48);
+  vertex(62, 70);
+  vertex(37, 70);
+  vertex(37, 83);
+  vertex(7, 83);
+  vertex(7, 93);
+  vertex(-26, 93);
+  vertex(-26, 82);
+  vertex(-55, 82);
+  vertex(-55, 67);
+  vertex(-74, 67);
+  vertex(-74, 45);
+  vertex(-89, 45);
+  vertex(-89, 16);
+  vertex(-101, 16);
+  vertex(-101, -15);
+  vertex(-87, -15);
+  vertex(-87, -43);
+  vertex(-70, -43);
+  vertex(-70, -63);
+  vertex(-48, -63);
+  vertex(-48, -77);
+  vertex(-25, -77);
+  endShape(CLOSE);
+  // parte dorada
+  fill("#d69735");
+  beginShape();
+  vertex(-22, -74);
+  vertex(6, -74);
+  vertex(6, -65);
+  vertex(36, -65);
+  vertex(36, -53);
+  vertex(58, -53);
+  vertex(58, -31);
+  vertex(71, -31);
+  vertex(71, -6);
+  vertex(82, -6);
+  vertex(82, 15);
+  vertex(70, 15);
+  vertex(70, 41);
+  vertex(54, 41);
+  vertex(54, 59);
+  vertex(31, 59);
+  vertex(31, 71);
+  vertex(6, 71);
+  vertex(6, 81);
+  vertex(-21, 81);
+  vertex(-21, 71);
+  vertex(-47, 71);
+  vertex(-47, 58);
+  vertex(-65, 58);
+  vertex(-65, 38);
+  vertex(-78, 38);
+  vertex(-78, 13);
+  vertex(-89, 13);
+  vertex(-89, -9);
+  vertex(-77, -9);
+  vertex(-77, -35);
+  vertex(-60, -35);
+  vertex(-60, -54);
+  vertex(-41, -54);
+  vertex(-41, -66);
+  vertex(-22, -66);
+  endShape(CLOSE);
+  // centro
+  fill("#b67729");
+  ellipse(-4, 3, 92, 92);
+  fill("#e2a83f");
+  ellipse(-4, 3, 74, 74);
+  // sol central
+  fill("#d48526");
+  ellipse(-4, 3, 34, 34);
+  // rayos
+  stroke("#99601f");
+  strokeWeight(2);
+  for (let a = 0; a < TWO_PI; a += TWO_PI / 20) {
+    line(
+      -4 + cos(a) * 21,
+      3 + sin(a) * 21,
+      -4 + cos(a) * 31,
+      3 + sin(a) * 31
+    );
+  }
+  pop();
+}
+
+  </script>
+</body>
+</html>

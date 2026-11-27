@@ -1,0 +1,3320 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SALIR DEL POZO - Videojuego Experimental p5.js + ml5</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <script src="https://unpkg.com/ml5@1/dist/ml5.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #030508;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Georgia', serif;
+      color: #fff;
+    }
+    canvas {
+      max-width: 100vw;
+      max-height: 100vh;
+      object-fit: contain;
+    }
+    #hud-bar {
+      position: absolute;
+      bottom: 6px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      pointer-events: none;
+      font-size: 11px;
+      font-family: monospace;
+      color: rgba(255,255,255,0.4);
+      z-index: 100;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud-bar">
+    <span>SALIR DEL POZO v4 // P5.JS + ML5 HANDTRACKING</span>
+    <span>TECLAS 1-7: ETAPAS | CLICK/MOUSE: INTERACTUAR</span>
+  </div>
+
+  <script>
+// SALIR DEL POZO v4 — videojuego experimental (p5.js 1.x o 2.x + ml5 v1; el audio usa Web Audio, no hace falta p5.sound)
+//
+// Estética: constelaciones / redes de nodos, siluetas con halos de líneas enredadas,
+// esferas desenfocadas, grano. Pasa de negro (el pozo) a gris claro (salir).
+//
+// NOVEDADES v4
+//   - Cinemática antes de cada etapa: continúa la historia y explica qué hacer. Después, la explicación
+//     se achica y sube al encabezado fijo, donde queda durante todo el juego.
+//   - Todos los textos del gameplay (qué hacer, narración, pistas, mensajes de las personas) viven en un
+//     encabezado fijo arriba, con fondo para que se lea siempre. Los objetos del juego quedan debajo.
+//   - Maquetado de texto con salto de línea propio: nada se pisa y los textos se acomodan al tamaño de pantalla.
+//   - Pantalla de inicio rebalanceada y centrada.
+//   - Etapa 7: flores más espaciadas, menos líneas y textos laterales para evitar superposiciones.
+//   - Etapa 4: diálogos breves en globos con identificación clara de quién habla.
+//   - Botón "saltar nivel" abajo a la derecha (aparece a los pocos segundos de jugar una etapa).
+//
+// TECLAS
+//   1-7 saltar de etapa | 0 volver al prólogo | N siguiente | R reiniciar (prólogo) | F pantalla completa
+//   ESPACIO / ENTER / clic: avanzar una línea del prólogo o de la cinemática
+//   C  SCAN completo: escanea la sala (luz y ruido por zonas) + calibra la mano con 9 puntos
+//   K  solo calibrar la mano (9 puntos)
+//   L  resetear calibración | ESC cancela una calibración en curso
+//   T  tracker on/off (esqueleto, cajas de seguimiento de mano y de movimiento)
+//   V  ver la cámara de fondo (tenue) | [ ] brillo de cámara manual | ↑/↓ sensibilidad del mic
+//   H  oír tu voz ahogada (auriculares!) | X espejar/desespejar | D debug
+//   M  sonido ambiente on/off
+// Sin manos detectadas: mantené el clic apretado y usá el mouse como mano.
+// IMPORTANTE: usá auriculares. Si el sonido ambiente sale por parlantes, el micrófono lo escucha.
+
+const OPCION_ETAPA4 = 'B';   // (etapa 6 "respirar") 'A' = murmullo que hace respirar una luz | 'B' = soplar vidrio empañado
+
+const LAST = 7;              // última etapa
+const INV_FROM = 6;          // desde esta etapa el mundo pasa a claro
+const SERIF = 'Georgia, serif';
+const SANS = 'Helvetica Neue, Arial, sans-serif';
+const MONO = 'Menlo, Consolas, monospace';
+const GW = 128, GH = 96;     // resolución de análisis de cámara
+const CW = 8, CH = 6;        // celdas del escaneo
+const STEP = 3;              // separación (en px de análisis) de los nodos de la red-cámara. 2 = más denso, más pesado
+const NX = Math.floor(GW / STEP) - 1, NY = Math.floor(GH / STEP) - 1;
+const TARGETS = [[.12, .14], [.5, .14], [.88, .14], [.12, .5], [.5, .5], [.88, .5], [.12, .86], [.5, .86], [.88, .86]];
+const FRASES = [
+  "no sos suficiente", "nadie te va a entender", "siempre lo arruinás", "es tu culpa",
+  "los demás pueden, vos no", "mejor no molestes", "no vale la pena", "ya probaste y no sirvió",
+  "estás exagerando", "sos una carga", "no tenés motivos", "dejá, no importa", "otra vez igual"
+];
+const CARGAS = ["culpa", "miedo", "vergüenza", "cansancio", "soledad", "enojo", "«no puedo»", "otra vez", "presión"];
+const NOMBRES = ["1 · fondo del pozo", "2 · ruido", "3 · lo que cargás", "4 · pedir ayuda", "5 · latido", "6 · respirar", "7 · salir y ofrecer ayuda"];
+
+// Colores desaturados para las flores de la última etapa
+const PAL7 = [[184, 116, 124], [196, 156, 92], [116, 144, 184], [132, 166, 122], [164, 128, 170], [196, 132, 100]];
+
+// Qué hacer en cada etapa: [con qué, instrucción]. Se muestra grande en la cinemática y después queda arriba.
+const INSTR = [
+  ["VOZ", "Suspirá o hablá hacia el micrófono: cada suspiro enciende una estrella."],
+  ["VOZ · MANO", "Hablá o gritá para deshacer las frases, o tocalas con la mano. Si te quedás callado, crecen."],
+  ["MANO · VOZ", "Tocá una piedra y llevala despacio hasta la línea de arriba. Si decís su nombre en voz alta, pesa menos."],
+  ["MANO · VOZ", "Llevá la mano hasta cada silueta. Si se aleja, pedilo en voz alta. Si se esconde, insistí."],
+  ["CUERPO · VOZ", "Cuando el anillo toque el círculo, marcá el latido: un gesto, una palmada, un «ah» o un clic."],
+  [OPCION_ETAPA4 === 'A' ? "VOZ" : "VOZ · CUERPO", OPCION_ETAPA4 === 'A'
+    ? "Murmurá una nota larga y pareja al ritmo del círculo: inhalá 4 segundos, soltá 6."
+    : "Soplá sobre el micrófono al ritmo del círculo: inhalá 4 segundos, soltá 6. Quedate quieto."],
+  ["MANO · VOZ", "Llevá la mano hasta la silueta de la derecha y mantenela cerca 3 segundos. Hablá para que crezcan brotes."]
+];
+const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
+
+// ---------- NARRATIVA ----------
+// Prólogo: contexto para empatizar antes de entrar. Una línea por vez (clic / espacio para avanzar).
+const PRO = [
+  "Esto no es una película. Es una forma de mirar.",
+  "Hay personas que se despiertan cada día con un peso que nadie más ve.",
+  "No es tristeza de un día. No se arregla con «ponerle ganas».",
+  "Desde afuera todo puede parecer normal. Por dentro, hasta lo más simple cuesta el doble.",
+  "Es como estar en el fondo de un pozo: arriba hay luz, pero queda muy lejos.",
+  "Y a veces el pozo tiene una voz, parecida a la tuya, que dice que siempre fue así y que siempre va a ser así.",
+  "Pero un pozo tiene salida. No es una sola puerta: son muchos gestos chiquitos.",
+  "Durante unos minutos vas a estar ahí. Vas a necesitar tu voz, tu mano y tu cuerpo.",
+  "Si en algún momento es demasiado, frená. Cerrá la pantalla. Está bien.",
+  "Cerrá los ojos un segundo. Cuando los abras, ya estás adentro."
+];
+
+// Cinemáticas: la historia que continúa antes de cada etapa (después se explica qué hacer, ver INSTR)
+const CINE = [
+  ["Abrís los ojos. Es oscuro, y lo único que se escucha es tu propia respiración.",
+    "Nadie va a prender la luz por vos. Primero hay que hacerse notar, aunque sea un poco."],
+  ["Con la primera luz aparece también lo que estaba escondido: las voces que no se callan.",
+    "Suenan parecidas a la tuya. Pero no tienen la última palabra."],
+  ["Las voces se apagaron, pero el cuerpo sigue cansado. Debajo del ruido había otras cosas.",
+    "Cosas que venís cargando hace mucho tiempo, sin darte cuenta."],
+  ["Con menos peso, levantás la mirada. Arriba, lejos, hay siluetas. Siempre hubo.",
+    "Nadie puede adivinar que necesitás ayuda. Te toca estirar la mano."],
+  ["Alguien te escuchó. Por primera vez en mucho tiempo, no te sentís tan solo.",
+    "Pero el cuerpo todavía va acelerado: el corazón corre como si siguiera en peligro."],
+  ["El corazón empieza a bajar el ritmo. Con la calma llega el cansancio de todo lo que hiciste.",
+    "Ahora toca algo más simple y más difícil: quedarte. Respirar."],
+  ["Las paredes del pozo empiezan a ceder. Arriba, la luz ya no encandila: se ve el camino.",
+    "Y abajo, a lo lejos, queda alguien que se parece a quien eras vos."]
+];
+
+// Cada línea aparece por tiempo en la etapa (s), por progreso (p) o, en la última etapa, tras el final (f).
+const V = OPCION_ETAPA4 === 'B';
+const SCRIPT = {
+  1: [
+    { s: 4, t: "Todo pesa. Hasta levantar un brazo. Hasta pensar en levantarlo." },
+    { s: 14, t: "Las voces llegan apagadas, como si hablaran desde arriba del agua." },
+    { s: 26, t: "No hace falta un grito. A veces, un suspiro alcanza." },
+    { s: 40, t: "Nadie te pide salir de golpe. Primero, hacerte notar un poco." },
+    { p: 0.3, t: "Una luz. Muy chiquita. Pero existe." },
+    { p: 0.65, t: "No cambió nada. Y sin embargo, algo cambió." },
+    { p: 0.9, t: "Cada suspiro es una forma de decir: sigo acá." }
+  ],
+  2: [
+    { s: 5, t: "Se callan cuando hacés ruido. Vuelven apenas te quedás quieto." },
+    { s: 18, t: "Gritalas, decilas, tocalas con la mano: se deshacen." },
+    { s: 32, t: "Cada voz que se deshace deja un punto de luz." },
+    { p: 0.3, t: "Un pensamiento no es un hecho. Se puede nombrar." },
+    { p: 0.6, t: "Decirlo en voz alta le quita poder." },
+    { p: 0.9, t: "Siguen ahí, pero ya no mandan." }
+  ],
+  3: [
+    { s: 6, t: "No se ven desde afuera. Pero las sentís en la espalda, todo el día." },
+    { s: 20, t: "Si la nombrás en voz alta, pesa menos. Probalo." },
+    { s: 36, t: "Si vas muy rápido, se te cae. No es un fracaso: se vuelve a levantar." },
+    { p: 0.2, t: "Una menos. No desapareció: se volvió algo que se puede mirar." },
+    { p: 0.55, t: "Nombrar lo que pesa ayuda más de lo que parecía." },
+    { p: 0.85, t: "Todavía pesa. Pero ya no pesa todo junto." }
+  ],
+  4: [
+    { s: 7, t: "Pedir ayuda es lo más difícil. No por debilidad: la voz pesa, la mano pesa." },
+    { s: 20, t: "A algunos los espantás si corrés detrás. Probá decirlo en voz alta." },
+    { s: 34, t: "Otros se esconden si dudás. Insistí con la mano." },
+    { p: 0.2, t: "Alguien te vio." },
+    { p: 0.6, t: "No tuviste que explicarlo todo." },
+    { p: 0.8, t: "Ya no cargás esto en soledad." }
+  ],
+  5: [
+    { s: 5, t: "No se lo puede obligar a calmarse. Se lo puede acompañar." },
+    { s: 26, t: "No hace falta que sea exacto. Alcanza con estar cerca del ritmo." },
+    { s: 44, t: "Si perdés el ritmo, no pasa nada. Volvé a entrar en el próximo latido." },
+    { p: 0.3, t: "Cuando alguien acompaña, el ritmo baja." },
+    { p: 0.6, t: "Ya no corre solo." },
+    { p: 0.9, t: "Late más despacio. Pero late." }
+  ],
+  6: [
+    { s: 5, t: "Respirar. Parece nada. Es lo único que siempre estuvo ahí." },
+    { s: 20, t: "Cuatro para adentro, seis para soltar. Sin apuro." },
+    { p: 0.3, t: V ? "El vidrio empieza a aclararse." : "La luz empieza a respirar con vos." },
+    { p: 0.6, t: "No hay que llegar a ningún lado. Solo quedarse." },
+    { p: 0.9, t: V ? "Del otro lado del vidrio hay alguien. Sos vos." : "La luz respira con vos." }
+  ],
+  7: [
+    { s: 8, t: "Hablá: cada palabra tuya hace crecer algo. Y acercale la mano." },
+    { p: 0.3, t: "No hace falta decir nada perfecto." },
+    { p: 0.7, t: "Alcanza con estar." },
+    { f: 1.5, t: "Nada de esto fue magia. Fueron muchos gestos chiquitos." },
+    { f: 7.5, t: "Salir no es un momento. Es una dirección. Algunos días se vuelve a bajar, y eso no borra lo que hiciste." }
+  ]
+};
+
+// Etapa 4: quién es cada persona y qué te dice cuando la alcanzás
+const AYUDAS = [
+  { n: "Mica", m: "Pensé en vos. ¿Tomamos unos mates?" },
+  { n: "Mamá", m: "Venite a comer. No hace falta hablar." },
+  { n: "Tu psicóloga", m: "Lo que te pasa tiene nombre. Y se trabaja." },
+  { n: "Nico", m: "Yo también pasé por ahí." },
+  { n: "Línea de ayuda", m: "Del otro lado hay alguien escuchando." }
+];
+
+// ---------- SONIDO AMBIENTE (parámetros por etapa) ----------
+const CHORDS = [[0, 7, 12, 19], [0, 1, 6, 13], [-12, 0, 3, 7], [0, 3, 7, 12], [0, 5, 7, 12], [0, 7, 12, 16], [0, 4, 7, 14]];
+const ROOTS = [55, 55, 55, 55, 55, 110, 110];
+const PAD_CUT = [170, 240, 200, 380, 560, 1100, 2400];
+const PAD_VOL = [0.55, 0.5, 0.55, 0.5, 0.5, 0.55, 0.6];
+const BELL_EVERY = [10, 7, 13, 6, 9, 4.5, 2.6];
+const BELL_VOL = [0.025, 0.03, 0.025, 0.04, 0.035, 0.05, 0.06];
+const MINOR = [0, 3, 5, 7, 10], MAJOR = [0, 2, 4, 7, 9];
+
+// ---------- ESTADO ----------
+let video, handPose, hands = [], handsS = [], rawTip = null, bodyBox = null;
+let mirror = true, videoReady = false, modelReady = false, detecting = false;
+let VW = 640, VH = 480, handSeen = 0, handLost = 0, camInit = false;
+const mv = new Uint8Array(GW * GH);
+let ctx, lowpass, delayNode, fbGain, wetGain, monGain;
+let micAn = null, micBuf = null;   // micrófono con Web Audio (sin depender de p5.sound)
+let amb = null, ambOn = true, ambNext = 0;
+let started = false, debug = false, monitor = false, showTracker = false, showCam = false;
+let sm, lowImg, grain, tr = { sc: 1, ox: 0, oy: 0, dw: 1, dh: 1 };
+const prevGray = new Float32Array(GW * GH), slow = new Float32Array(GW * GH), trail = new Float32Array(GW * GH);
+const camRaw = new Float32Array(GW * GH), camDiff = new Float32Array(GW * GH);
+const gainMap = new Float32Array(GW * GH), thrMap = new Float32Array(GW * GH);
+const nA = new Float32Array(NX * NY), nX = new Float32Array(NX * NY), nY = new Float32Array(NX * NY);
+let motion = 0, still = 1;
+let lvl = 0, floorLvl = 0.005, s = 0, sens = 8;
+let pts = [], tips = [];
+
+// calibración
+let camGain = 1;
+let mapOn = false, aff = { ax: 1, bx: 0, cx: 0, ay: 0, by: 1, cy: 0 }, mapErr = 0;
+let cal = { mode: 0 };
+let toast = { t: '', life: 0 };
+
+let DT = 0.016;
+let stage = 1, stageT = 0, prog = 0, completing = 0, fade = 0, fin = false, finT = 0;
+let light = 0.08, lag = 0.05, inv = 0, BG = 3, INK = 238, netD = 0.08, pTang = 1;
+let phrases = [], letters = [], quiet = 0;
+let helpers = [], flowers = [], critics = [], stones = [];
+let bubble = null;   // globito de diálogo de la etapa 4
+let skipBtn = { x: 0, y: 0, w: 0, h: 0, on: false };
+let fig = { x: 0, y: 0, hold: 0, c: 0 };
+let bt = { next: 1.5, last: -9, per: 0.8, n: 0, used: -1, pulse: 0, good: 0, streak: 0, cool: 0, pMot: 0, pS: 0 };
+let clickHit = false;
+let exhale = false, sighCool = 0, epi = 0;
+let dust = [], constel = [], bokeh = [];
+
+// narración
+let narr = { q: [], cur: null, t: 0, dur: 0, gap: 0 };
+let fired = {};
+let inPro = false, proI = 0, proEnd = 0;
+
+// cinemática entre etapas: 0 = juego · 1 = historia · 2 = explicación grande · 3 = la explicación sube al encabezado
+let cinePhase = 0, cineT = 0, instrK = 1;
+
+// maqueta del encabezado fijo (se recalcula con el tamaño de pantalla)
+let UIv = 1, HDR = 174, LY = 48, IY = 68, ISZ = 15, ILD = 20, HEADER_NY = 116, NSZ = 19, NLD = 25;
+function layout() {
+  UIv = constrain(min(width / 1280, height / 720), 0.72, 1.25);
+  LY = round(48 * UIv);
+  IY = round(68 * UIv);
+  ISZ = max(13, round(15 * UIv));
+  ILD = round(ISZ * 1.35);
+  HEADER_NY = IY + 2 * ILD + round(10 * UIv);
+  NSZ = max(16, round(19 * UIv));
+  NLD = round(NSZ * 1.32);
+  HDR = HEADER_NY + 2 * NLD + round(8 * UIv);
+}
+function inCine() { return cinePhase === 1 || cinePhase === 2; }
+function eio(t) { t = constrain(t, 0, 1); return t * t * (3 - 2 * t); }
+
+// ---------- TEXTO: salto de línea propio para que nada se pise ----------
+// Usar después de fijar textFont / textStyle / textSize
+function wrapLines(str, maxW) {
+  const out = [], paras = str.split('\n');
+  for (let p = 0; p < paras.length; p++) {
+    const words = paras[p].split(' ');
+    let row = '';
+    for (let i = 0; i < words.length; i++) {
+      const t = row ? row + ' ' + words[i] : words[i];
+      if (textWidth(t) > maxW && row) {
+        const parts = row.split(' ');
+        const last = parts[parts.length - 1].toLowerCase();
+        const shortWords = ['el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'de', 'del', 'al', 'y', 'o', 'u', 'que', 'en', 'con', 'por', 'para'];
+        if (parts.length > 1 && shortWords.includes(last)) {
+          parts.pop(); out.push(parts.join(' ')); row = last + ' ' + words[i];
+        } else { out.push(row); row = words[i]; }
+      } else { row = t; }
+    }
+    out.push(row);
+  }
+  return out;
+}
+// dibuja un párrafo centrado y devuelve la y donde termina
+function block(str, cx, y, maxW, size, lead, italic) {
+  textStyle(italic ? ITALIC : NORMAL);
+  textSize(size);
+  const L = wrapLines(str, maxW);
+  textAlign(CENTER, TOP);
+  for (let i = 0; i < L.length; i++) { text(L[i], cx, y + i * lead); }
+  return y + L.length * lead;
+}
+function shadowOn(blur) {
+  const bg = round(BG);
+  drawingContext.shadowColor = 'rgba(' + bg + ',' + bg + ',' + bg + ',0.95)';
+  drawingContext.shadowBlur = blur;
+}
+function shadowOff() { drawingContext.shadowBlur = 0; }
+
+function setup() {
+  createCanvas(windowWidth, windowHeight);
+  pixelDensity(1);
+  layout();
+  // sin "flipped": el espejado lo controlamos nosotros (tecla X) para que cámara y mano coincidan siempre
+  // sin callback (algunas versiones de p5 lo interpretan como "flipped"): la cámara lista se detecta en draw()
+  video = createCapture({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+  video.hide();
+  if (typeof ml5 === 'undefined') {
+    console.error('ml5 no se cargó: revisá los <script> del index.html. Sin ml5 no hay seguimiento de manos (podés usar el mouse).');
+  } else {
+    initHandPose();
+  }
+  sm = createGraphics(GW, GH);
+  sm.pixelDensity(1);
+  lowImg = createImage(GW, GH);
+  gainMap.fill(1);
+  thrMap.fill(24);
+  buildGrain();
+  textFont(SERIF);
+  for (let i = 0; i < 80; i++) {
+    dust.push({ x: random(), y: random(), vx: random(-0.012, 0.012), vy: random(-0.01, 0.004), r: random(1.2, 3.4), ph: random(TWO_PI) });
+  }
+  // esferas desenfocadas de primer plano (fx, fy, radio relativo)
+  [[0.04, 0.1, 0.06], [0.96, 0.06, 0.045], [0.02, 0.84, 0.07], [0.92, 0.92, 0.055], [0.55, 1.0, 0.04], [0.98, 0.46, 0.035]]
+    .forEach(b => bokeh.push({ x: b[0], y: b[1], r: b[2], ph: random(TWO_PI) }));
+  initStage(1);
+}
+
+// p5 1.x: ml5.handPose() devuelve el modelo y avisa por callback cuando está listo.
+// p5 2.x: devuelve una promesa que se resuelve con el modelo. Esto maneja los dos casos.
+async function initHandPose() {
+  try {
+    let hp = ml5.handPose({ maxHands: 2, modelType: 'full', flipped: false }, () => {
+      modelReady = true;
+      tryStartDetect();
+    });
+    if (hp && typeof hp.then === 'function') { hp = await hp; modelReady = true; }
+    handPose = hp;
+    tryStartDetect();
+  } catch (err) {
+    console.error('No se pudo iniciar handPose (podés usar el mouse):', err);
+  }
+}
+
+function tryStartDetect() {
+  if (detecting || !videoReady || !modelReady || !handPose) { return; }
+  if (typeof handPose.detectStart !== 'function') { return; }
+  detecting = true;
+  handPose.detectStart(video, r => (hands = r));
+}
+
+// dibuja una imagen/video espejada (efecto selfie) o normal
+function mirrorImg(img, x, y, w, h) {
+  if (!mirror) { image(img, x, y, w, h); return; }
+  push();
+  translate(x + w, y);
+  scale(-1, 1);
+  image(img, 0, 0, w, h);
+  pop();
+}
+
+// coordenada X del video según el espejado
+function mx(x) { return mirror ? VW - x : x; }
+
+function buildGrain() {
+  grain = createGraphics(220, 160);
+  grain.pixelDensity(1);
+  grain.loadPixels();
+  for (let i = 0; i < 220 * 160; i++) {
+    const v = random(255);
+    grain.pixels[i * 4] = v;
+    grain.pixels[i * 4 + 1] = v;
+    grain.pixels[i * 4 + 2] = v;
+    grain.pixels[i * 4 + 3] = 255;
+  }
+  grain.updatePixels();
+}
+
+
+
+function mousePressed() {
+  if (!started) { startAll(); return; }
+  if (cinePhase === 1 || cinePhase === 2) { skipLine(); return; }
+  if (skipBtn.on && mouseX >= skipBtn.x && mouseX <= skipBtn.x + skipBtn.w && mouseY >= skipBtn.y && mouseY <= skipBtn.y + skipBtn.h) {
+    skipStage();
+    return;
+  }
+  clickHit = true;
+  skipLine();
+}
+
+// botón "saltar etapa": para quien se queda atascado
+function skipStage() {
+  if (stage < LAST) {
+    if (completing === 0) { completing = 0.001; }
+  } else if (!fin) {
+    fin = true; finT = 0; fig.hold = 3; fig.c = 1; prog = 1;
+    [523, 659, 784].forEach((f, i) => setTimeout(() => warmTone(f), i * 180));
+  }
+}
+
+function drawSkipBtn(al) {
+  const lbl = stage === LAST ? 'ver cierre  ›' : 'saltar nivel  ›';
+  textFont(SANS); textStyle(NORMAL); textSize(13);
+  const w = textWidth(lbl) + 40, h = 36, x = width - w - 24, y = height - h - 24;
+  const over = mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h;
+  skipBtn = { x: x, y: y, w: w, h: h, on: true };
+  fill(BG, (over ? 235 : 160) * al); stroke(INK, (over ? 230 : 130) * al); strokeWeight(1);
+  rect(x, y, w, h, 18);
+  noStroke(); fill(INK, (over ? 255 : 200) * al);
+  textAlign(CENTER, CENTER);
+  text(lbl, x + w / 2, y + h / 2 + 1);
+}
+
+function skipLine() {
+  if ((inPro || cinePhase === 1) && narr.cur) { narr.t = max(narr.t, narr.dur - 0.9); }
+  else if (cinePhase === 2 && cineT > 1) { cinePhase = 3; instrK = 0; }
+}
+
+function startAll() {
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') { ctx.resume(); }
+  buildAudio();
+  startMic();
+  started = true;
+  startPro();
+}
+
+// ---------- AUDIO ----------
+function buildAudio() {
+  lowpass = ctx.createBiquadFilter(); lowpass.type = 'lowpass'; lowpass.frequency.value = 350; lowpass.Q.value = 4;
+  delayNode = ctx.createDelay(1.0); delayNode.delayTime.value = 0.32;
+  fbGain = ctx.createGain(); fbGain.gain.value = 0.55;
+  wetGain = ctx.createGain(); wetGain.gain.value = 0.7;
+  monGain = ctx.createGain(); monGain.gain.value = 0; // apagado por defecto (feedback con parlantes)
+  lowpass.connect(monGain);
+  lowpass.connect(delayNode);
+  delayNode.connect(fbGain); fbGain.connect(delayNode);
+  delayNode.connect(wetGain); wetGain.connect(monGain);
+  monGain.connect(outNode());
+  buildAmbient();
+}
+
+// micrófono: Web Audio directo (anda igual en p5 1.x y 2.x)
+function startMic() {
+  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false })
+    .then((stream) => {
+      const src = ctx.createMediaStreamSource(stream);
+      micAn = ctx.createAnalyser();
+      micAn.fftSize = 1024;
+      micBuf = new Float32Array(micAn.fftSize);
+      src.connect(micAn);
+      src.connect(lowpass);
+      console.log('mic open');
+    })
+    .catch((err) => console.warn('Sin micrófono (el juego sigue, pero no va a oír tu voz):', err));
+}
+
+// nivel del micrófono (RMS, 0..1)
+function micLevel() {
+  if (!micAn) { return 0; }
+  micAn.getFloatTimeDomainData(micBuf);
+  let sum = 0;
+  for (let i = 0; i < micBuf.length; i++) { sum += micBuf[i] * micBuf[i]; }
+  return Math.sqrt(sum / micBuf.length);
+}
+
+function updateAudio() {
+  if (!ctx) { return; }
+  const cuts = [350, 600, 900, 1800, 3000, 5000, 16000];
+  const wets = [0.7, 0.55, 0.45, 0.3, 0.2, 0.1, 0];
+  const fbs = [0.55, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05];
+  const i = stage - 1, j = min(i + 1, LAST - 1), p = stage === LAST ? 0 : prog;
+  const cut = exp(lerp(log(cuts[i]), log(cuts[j]), p));
+  const t = ctx.currentTime;
+  lowpass.frequency.setTargetAtTime(cut, t, 0.3);
+  wetGain.gain.setTargetAtTime(lerp(wets[i], wets[j], p), t, 0.3);
+  fbGain.gain.setTargetAtTime(lerp(fbs[i], fbs[j], p), t, 0.3);
+  monGain.gain.setTargetAtTime(monitor ? 0.9 : 0, t, 0.1);
+  updateAmbient();
+}
+
+function tone(freq, dur = 1.4, vol = 0.18, type = 'triangle') {
+  if (!ctx) { return; }
+  const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(vol, t + 0.03);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g); g.connect(outNode());
+  o.start(t); o.stop(t + dur + 0.05);
+}
+function warmTone(f) { tone(f, 1.8, 0.16); tone(f * 2, 1.4, 0.04, 'sine'); }
+
+// ----- paisaje sonoro generativo -----
+// Un pad de 4 osciladores que cambia de acorde con cada etapa (hueco → disonante → pesado → menor →
+// suspendido → abierto → luminoso), campanas esporádicas, viento/respiración con ruido filtrado y latido.
+function buildAmbient() {
+  amb = {};
+  const out = ctx.createGain(); out.gain.value = 0; out.connect(outNode());
+  amb.out = out;
+  // reverb casera: delay con realimentación y pasabajos
+  const rv = ctx.createDelay(1.5); rv.delayTime.value = 0.43;
+  const rf = ctx.createGain(); rf.gain.value = 0.5;
+  const rl = ctx.createBiquadFilter(); rl.type = 'lowpass'; rl.frequency.value = 1800;
+  const rs = ctx.createGain(); rs.gain.value = 0.45;
+  rv.connect(rl); rl.connect(rf); rf.connect(rv); rl.connect(rs); rs.connect(out);
+  amb.send = ctx.createGain(); amb.send.gain.value = 1; amb.send.connect(rv);
+  // pad
+  amb.padF = ctx.createBiquadFilter(); amb.padF.type = 'lowpass'; amb.padF.frequency.value = 170; amb.padF.Q.value = 2;
+  amb.padG = ctx.createGain(); amb.padG.gain.value = 0.5;
+  amb.padF.connect(amb.padG); amb.padG.connect(out); amb.padG.connect(amb.send);
+  amb.oscs = [];
+  for (let i = 0; i < 4; i++) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = i % 2 ? 'sawtooth' : 'triangle';
+    o.frequency.value = ROOTS[0] * pow(2, CHORDS[0][i] / 12);
+    o.detune.value = random(-9, 9);
+    g.gain.value = 0.11;
+    o.connect(g); g.connect(amb.padF); o.start();
+    amb.oscs.push(o);
+  }
+  const lfo = ctx.createOscillator(), lg = ctx.createGain();
+  lfo.frequency.value = 0.08; lg.gain.value = 70;
+  lfo.connect(lg); lg.connect(amb.padF.frequency); lfo.start();
+  // ruido: viento / respiración
+  const nb = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = nb.getChannelData(0);
+  for (let i = 0; i < d.length; i++) { d[i] = Math.random() * 2 - 1; }
+  const ns = ctx.createBufferSource(); ns.buffer = nb; ns.loop = true;
+  amb.nf = ctx.createBiquadFilter(); amb.nf.type = 'bandpass'; amb.nf.frequency.value = 500; amb.nf.Q.value = 0.7;
+  amb.ng = ctx.createGain(); amb.ng.gain.value = 0;
+  ns.connect(amb.nf); amb.nf.connect(amb.ng); amb.ng.connect(out); amb.ng.connect(amb.send); ns.start();
+  ambNext = ctx.currentTime + 4;
+}
+
+function bell(f, vol, dur) {
+  if (!ctx || !amb) { return; }
+  const t = ctx.currentTime;
+  [1, 2.01, 3.02].forEach((mult, k) => {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = f * mult;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol / (k + 1), t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0005, t + dur / (1 + k * 0.6));
+    o.connect(g); g.connect(amb.out); g.connect(amb.send);
+    o.start(t); o.stop(t + dur + 0.1);
+  });
+}
+
+// latido: golpe grave (se usa en la etapa 5)
+function thump(vol) {
+  if (!ctx) { return; }
+  const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
+  o.type = 'sine';
+  o.frequency.setValueAtTime(95, t);
+  o.frequency.exponentialRampToValueAtTime(42, t + 0.16);
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(vol, t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+  o.connect(g); g.connect(amb ? amb.out : outNode());
+  o.start(t); o.stop(t + 0.32);
+}
+
+function scaleNote(base) {
+  const sc = stage >= INV_FROM ? MAJOR : MINOR;
+  return base * pow(2, (random(sc) + 12 * floor(random(0, 3))) / 12);
+}
+
+// una campana suave cada vez que aparece una línea de narración
+function cue() {
+  if (!ctx || !amb || !ambOn) { return; }
+  bell(scaleNote(stage >= INV_FROM ? 220 : 110), 0.05, 3.5);
+}
+
+function updateAmbient() {
+  if (!ctx || !amb) { return; }
+  const t = ctx.currentTime, i = stage - 1;
+  amb.out.gain.setTargetAtTime(ambOn ? 0.55 : 0, t, 1.2);
+  const ch = CHORDS[i], root = ROOTS[i];
+  for (let k = 0; k < 4; k++) { amb.oscs[k].frequency.setTargetAtTime(root * pow(2, ch[k] / 12), t, 2.5); }
+  const pr = stage === LAST ? 0 : prog;
+  amb.padF.frequency.setTargetAtTime(PAD_CUT[i] * (1 + 0.6 * pr), t, 1.5);
+  amb.padG.gain.setTargetAtTime(PAD_VOL[i], t, 2);
+  // viento suave; en la etapa 6 sigue el ritmo de la respiración (4 inhalar, 6 soltar)
+  let ng = 0.012 * (1 - inv);
+  if (stage === 6 && !inPro && !inCine()) {
+    const ph = (stageT % 10) / 10;
+    const e = ph < 0.4 ? ph / 0.4 : 1 - (ph - 0.4) / 0.6;
+    ng = 0.012 + 0.07 * e;
+    amb.nf.frequency.setTargetAtTime(350 + 900 * e, t, 0.2);
+  }
+  amb.ng.gain.setTargetAtTime(ng, t, 0.25);
+  // campanas esporádicas
+  if (t > ambNext) {
+    ambNext = t + BELL_EVERY[i] * random(0.7, 1.4);
+    if (stage !== 5 || random() < 0.4) { bell(scaleNote(stage >= INV_FROM ? 220 : 110), BELL_VOL[i], 4.5); }
+  }
+}
+
+// ---------- ENTRADAS ----------
+function computeCover() {
+  VW = (video.elt && video.elt.videoWidth) || video.width || 640;
+  VH = (video.elt && video.elt.videoHeight) || video.height || 480;
+  const sc = max(width / VW, height / VH);
+  tr = { sc: sc, dw: VW * sc, dh: VH * sc, ox: (width - VW * sc) / 2, oy: (height - VH * sc) / 2 };
+}
+
+// pasa de coordenadas de video a pantalla (con mapeo calibrado o cubriendo la pantalla)
+function toScreen(x, y) {
+  if (mapOn) {
+    return {
+      x: constrain(aff.ax * x + aff.bx * y + aff.cx, 0, width),
+      y: constrain(aff.ay * x + aff.by * y + aff.cy, 0, height)
+    };
+  }
+  return { x: tr.ox + x * tr.sc, y: tr.oy + y * tr.sc };
+}
+
+function readCamera() {
+  if (mirror) {
+    sm.push(); sm.translate(GW, 0); sm.scale(-1, 1); sm.image(video, 0, 0, GW, GH); sm.pop();
+  } else {
+    sm.image(video, 0, 0, GW, GH);
+  }
+  sm.loadPixels();
+  const px = sm.pixels;
+  // pasada 1: gris + cambio global de brillo (auto-exposición de la cámara)
+  let delta = 0;
+  for (let i = 0; i < GW * GH; i++) {
+    const raw = 0.3 * px[i * 4] + 0.59 * px[i * 4 + 1] + 0.11 * px[i * 4 + 2];
+    camRaw[i] = raw;
+    if (!camInit) { prevGray[i] = raw; }
+    delta += raw - prevGray[i];
+  }
+  camInit = true;
+  delta /= GW * GH;
+  // pasada 2: máscara de movimiento descontando ese cambio global
+  for (let i = 0; i < GW * GH; i++) {
+    const d = abs(camRaw[i] - prevGray[i] - delta);
+    camDiff[i] = d;
+    mv[i] = d > thrMap[i] ? 1 : 0;
+  }
+  lowImg.loadPixels();
+  const lp = lowImg.pixels;
+  const tAmt = stage <= 2 ? 0.5 : 0.25;
+  let mot = 0, bc = 0, bx0 = 1e9, by0 = 1e9, bx1 = -1, by1 = -1;
+  for (let i = 0; i < GW * GH; i++) {
+    const raw = camRaw[i];
+    if (mv[i] && neighbours(i) >= 2) { trail[i] = 1; mot++; }
+    trail[i] *= 0.94;
+    prevGray[i] = raw;
+    if (trail[i] > 0.6) {
+      const gx = i % GW, gy = floor(i / GW);
+      bc++;
+      if (gx < bx0) { bx0 = gx; }
+      if (gx > bx1) { bx1 = gx; }
+      if (gy < by0) { by0 = gy; }
+      if (gy > by1) { by1 = gy; }
+    }
+    const g = constrain(raw * gainMap[i] * camGain, 0, 255);
+    slow[i] += (g - slow[i]) * lag;
+    const v = constrain(slow[i] * 0.8 + trail[i] * 255 * tAmt, 0, 255);
+    lp[i * 4] = v; lp[i * 4 + 1] = v; lp[i * 4 + 2] = v;
+    lp[i * 4 + 3] = 255;
+  }
+  lowImg.updatePixels();
+  bodyBox = bc > 25 ? { x0: bx0, y0: by0, x1: bx1, y1: by1 } : null;
+  motion = mot / (GW * GH);
+  still = lerp(still, constrain(1 - motion * 10, 0, 1), 0.1);
+}
+
+// cuenta vecinos con movimiento: un píxel suelto es ruido, no movimiento
+function neighbours(i) {
+  const x = i % GW, y = floor(i / GW);
+  let n = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) { continue; }
+      const xx = x + dx, yy = y + dy;
+      if (xx < 0 || yy < 0 || xx >= GW || yy >= GH) { continue; }
+      n += mv[yy * GW + xx];
+    }
+  }
+  return n;
+}
+
+function readMic() {
+  lvl = lerp(lvl, micLevel(), 0.6);
+  if (lvl < floorLvl) { floorLvl = lerp(floorLvl, lvl, 0.3); }
+  else { floorLvl = lerp(floorLvl, lvl, 0.0004); }
+  s = lerp(s, constrain((lvl - floorLvl) * sens, 0, 1), 0.3);
+}
+
+// filtro anti-falsos positivos: confianza, tamaño y proporciones plausibles de una mano
+function handOK(h) {
+  const ks = h.keypoints;
+  if (!ks || ks.length < 21) { return false; }
+  if (h.confidence !== undefined && h.confidence < 0.7) { return false; }
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (let i = 0; i < 21; i++) {
+    if (!ks[i]) { return false; }
+    x0 = min(x0, ks[i].x); x1 = max(x1, ks[i].x);
+    y0 = min(y0, ks[i].y); y1 = max(y1, ks[i].y);
+  }
+  const sz = max(x1 - x0, y1 - y0);
+  if (sz < VW * 0.07 || sz > VW * 0.95) { return false; }
+  if (dist(ks[0].x, ks[0].y, ks[9].x, ks[9].y) < VW * 0.025) { return false; }
+  return true;
+}
+
+function readHands(dt) {
+  pts = []; tips = []; rawTip = null;
+  const good = [];
+  for (let i = 0; i < min(hands.length, 2); i++) {
+    if (handOK(hands[i])) { good.push(hands[i]); }
+  }
+  // una mano nueva tiene que verse 3 cuadros seguidos; si se pierde, se mantiene 0.3 s
+  if (good.length) { handSeen++; handLost = 0; }
+  else { handSeen = 0; handLost += dt; }
+  let out = [];
+  if (good.length && handSeen >= 3) {
+    for (let hi = 0; hi < good.length; hi++) {
+      const h = good[hi];
+      const w0 = toScreen(mx(h.keypoints[0].x), h.keypoints[0].y);
+      let prev = null, best = 150;
+      for (let q = 0; q < handsS.length; q++) {
+        const pw = handsS[q][0];
+        if (pw) {
+          const dd = dist(pw.x, pw.y, w0.x, w0.y);
+          if (dd < best) { best = dd; prev = handsS[q]; }
+        }
+      }
+      if (hi === 0) { rawTip = { x: mx(h.keypoints[8].x), y: h.keypoints[8].y }; }
+      const arr = [];
+      for (let i = 0; i < 21; i++) {
+        const k = h.keypoints[i];
+        const p = toScreen(mx(k.x), k.y);
+        const pv = prev ? prev[i] : null;
+        if (pv) {
+          // suavizado adaptativo: firme cuando está quieta, ágil cuando se mueve
+          const d = dist(p.x, p.y, pv.x, pv.y);
+          const a = constrain(map(d, 2, 60, 0.2, 0.9), 0.2, 0.9);
+          p.x = lerp(pv.x, p.x, a); p.y = lerp(pv.y, p.y, a);
+        }
+        arr.push(p);
+      }
+      out.push(arr);
+    }
+  } else if (!good.length && handLost < 0.3) {
+    out = handsS;
+  }
+  handsS = out;
+  for (let hi = 0; hi < out.length; hi++) {
+    const ids = [4, 8, 12, 16, 20, 9];
+    for (let q = 0; q < ids.length; q++) {
+      const p = out[hi][ids[q]];
+      if (p) { pts.push(p); if (ids[q] === 8) { tips.push(p); } }
+    }
+  }
+  if (!pts.length && mouseIsPressed) {
+    pts.push({ x: mouseX, y: mouseY });
+    tips.push({ x: mouseX, y: mouseY });
+  }
+}
+
+// ---------- CALIBRACIÓN: SCAN + TRACKER ----------
+function newCal() {
+  return { mode: 0, t: 0, dur: 5, chain: false, prevMap: mapOn, msg: '',
+    cg: new Float32Array(CW * CH), cd: new Float32Array(CW * CH), cn: new Float32Array(CW * CH), mic: 0, micN: 0,
+    idx: 0, holdT: 0, anchor: null, sx: 0, sy: 0, sn: 0, pairs: [], pause: 0, noHandT: 0, armed: true, last: null };
+}
+
+function startCalib(m) {
+  if (!started) { return; }
+  if (cal.mode > 0) { cancelCalib(); return; }
+  cal = newCal();
+  cal.chain = (m === 1);
+  if (m === 1) { cal.mode = 1; }
+  else { beginTargets(); }
+}
+
+function beginTargets() {
+  cal.mode = 2; cal.t = 0; cal.idx = 0; cal.holdT = 0; cal.anchor = null;
+  cal.sx = 0; cal.sy = 0; cal.sn = 0; cal.pairs = []; cal.pause = 0; cal.noHandT = 0; cal.armed = true; cal.last = null;
+  mapOn = false;
+}
+
+function cancelCalib() {
+  mapOn = cal.prevMap;
+  cal.mode = 0;
+  say('calibración cancelada');
+}
+
+function resetCalib() {
+  gainMap.fill(1); thrMap.fill(24);
+  camGain = 1; mapOn = false; mapErr = 0; floorLvl = 0.005;
+  aff = { ax: 1, bx: 0, cx: 0, ay: 0, by: 1, cy: 0 };
+  cal.mode = 0;
+  say('calibración reseteada');
+}
+
+function say(t) { toast = { t: t, life: 4 }; }
+
+function updateCalib(dt) {
+  if (cal.mode === 1) { updateScan(dt); }
+  else if (cal.mode === 2) { updateTargets(dt); }
+}
+
+// Fase 1: una línea recorre la imagen de arriba a abajo; en cada franja mide luz y ruido de cada celda
+function updateScan(dt) {
+  cal.t += dt;
+  cal.mic += lvl; cal.micN++;
+  const frac = constrain(cal.t / cal.dur, 0, 0.999);
+  const row = floor(frac * CH);
+  const cwp = GW / CW, chp = GH / CH;
+  for (let cx = 0; cx < CW; cx++) {
+    let sb = 0, sd = 0, n = 0;
+    for (let y = row * chp; y < (row + 1) * chp; y++) {
+      for (let x = cx * cwp; x < (cx + 1) * cwp; x++) {
+        const i = y * GW + x;
+        sb += camRaw[i]; sd += camDiff[i]; n++;
+      }
+    }
+    const k = row * CW + cx;
+    cal.cg[k] += sb / n; cal.cd[k] += sd / n; cal.cn[k]++;
+  }
+  if (cal.t >= cal.dur) { finishScan(); }
+}
+
+function finishScan() {
+  const cg = new Float32Array(CW * CH), cth = new Float32Array(CW * CH);
+  let sg = 0, st = 0;
+  for (let k = 0; k < CW * CH; k++) {
+    const n = max(1, cal.cn[k]);
+    cg[k] = constrain(115 / max(10, cal.cg[k] / n), 0.5, 4);
+    cth[k] = constrain(12 + (cal.cd[k] / n) * 3.5, 14, 45);
+    sg += cg[k]; st += cth[k];
+  }
+  buildMaps(cg, cth);
+  floorLvl = (cal.mic / max(1, cal.micN)) * 1.15;
+  cal.msg = 'sala escaneada · luz x' + nf(sg / (CW * CH), 1, 2) + ' · ruido ' + nf(st / (CW * CH), 1, 0);
+  if (cal.chain) { beginTargets(); }
+  else { cal.mode = 0; say(cal.msg); }
+}
+
+// interpola la ganancia y el umbral por celda (bilineal) para que no se vean bloques
+function buildMaps(cg, cth) {
+  const cwp = GW / CW, chp = GH / CH;
+  for (let y = 0; y < GH; y++) {
+    const fy = constrain((y + 0.5) / chp - 0.5, 0, CH - 1);
+    const y0 = floor(fy), y1 = min(y0 + 1, CH - 1), ty = fy - y0;
+    for (let x = 0; x < GW; x++) {
+      const fx = constrain((x + 0.5) / cwp - 0.5, 0, CW - 1);
+      const x0 = floor(fx), x1 = min(x0 + 1, CW - 1), tx = fx - x0;
+      const i = y * GW + x;
+      gainMap[i] = lerp(lerp(cg[y0 * CW + x0], cg[y0 * CW + x1], tx), lerp(cg[y1 * CW + x0], cg[y1 * CW + x1], tx), ty);
+      thrMap[i] = lerp(lerp(cth[y0 * CW + x0], cth[y0 * CW + x1], tx), lerp(cth[y1 * CW + x0], cth[y1 * CW + x1], tx), ty);
+    }
+  }
+}
+
+// Fase 2: 9 puntos. Señalás cada uno con el índice y lo mantenés quieto; se guarda dónde ve la cámara tu dedo
+function updateTargets(dt) {
+  cal.t += dt;
+  if (cal.pause > 0) {
+    cal.pause -= dt;
+    if (cal.pause <= 0 && cal.idx >= TARGETS.length) { finishTargets(); }
+    return;
+  }
+  if (!rawTip) {
+    cal.noHandT += dt;
+    cal.holdT = max(0, cal.holdT - dt * 2);
+    cal.anchor = null;
+    if (cal.noHandT > 9) { failTargets('no veo tu mano · revisá la luz y probá de nuevo con K'); }
+    return;
+  }
+  cal.noHandT = 0;
+  if (!cal.armed) {
+    if (!cal.last || dist(rawTip.x, rawTip.y, cal.last.x, cal.last.y) > 60) { cal.armed = true; }
+    else { return; }
+  }
+  if (!cal.anchor || dist(rawTip.x, rawTip.y, cal.anchor.x, cal.anchor.y) > 18) {
+    cal.anchor = { x: rawTip.x, y: rawTip.y };
+    cal.holdT = 0; cal.sx = 0; cal.sy = 0; cal.sn = 0;
+  }
+  cal.holdT += dt; cal.sx += rawTip.x; cal.sy += rawTip.y; cal.sn++;
+  if (cal.holdT >= 1) {
+    const vx = cal.sx / cal.sn, vy = cal.sy / cal.sn;
+    cal.pairs.push({ vx: vx, vy: vy, sx: TARGETS[cal.idx][0] * width, sy: TARGETS[cal.idx][1] * height });
+    warmTone(392 * pow(1.122, cal.idx));
+    cal.last = { x: vx, y: vy };
+    cal.armed = false;
+    cal.idx++;
+    cal.holdT = 0; cal.anchor = null; cal.sn = 0; cal.sx = 0; cal.sy = 0;
+    cal.pause = 0.5;
+  }
+}
+
+function failTargets(msg) {
+  mapOn = cal.prevMap;
+  cal.mode = 0;
+  say(msg);
+}
+
+function finishTargets() {
+  const fit = fitAffine(cal.pairs);
+  if (!fit) { failTargets('los puntos quedaron muy alineados · repetí con K'); return; }
+  let e = 0;
+  for (let i = 0; i < cal.pairs.length; i++) {
+    const p = cal.pairs[i];
+    const ex = fit.ax * p.vx + fit.bx * p.vy + fit.cx - p.sx;
+    const ey = fit.ay * p.vx + fit.by * p.vy + fit.cy - p.sy;
+    e += sqrt(ex * ex + ey * ey);
+  }
+  e /= cal.pairs.length;
+  const area = fit.ax * fit.by - fit.bx * fit.ay;
+  if (e > min(width, height) * 0.15 || area <= 0) {
+    failTargets('calibración poco consistente (error ' + round(e) + ' px) · repetí con K');
+    return;
+  }
+  aff = fit; mapOn = true; mapErr = e;
+  cal.mode = 0;
+  say((cal.chain ? cal.msg + ' · ' : '') + 'mano calibrada · error medio ' + round(e) + ' px');
+}
+
+// ajuste afín por mínimos cuadrados: pantalla = A * (x, y, 1)
+function fitAffine(P) {
+  let sxx = 0, sxy = 0, sx = 0, syy = 0, sy = 0;
+  let a0 = 0, a1 = 0, a2 = 0, b0 = 0, b1 = 0, b2 = 0;
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i];
+    sxx += p.vx * p.vx; sxy += p.vx * p.vy; sx += p.vx; syy += p.vy * p.vy; sy += p.vy;
+    a0 += p.sx * p.vx; a1 += p.sx * p.vy; a2 += p.sx;
+    b0 += p.sy * p.vx; b1 += p.sy * p.vy; b2 += p.sy;
+  }
+  const M = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, P.length]];
+  const A = solve3(M, [a0, a1, a2]);
+  const B = solve3(M, [b0, b1, b2]);
+  if (!A || !B) { return null; }
+  return { ax: A[0], bx: A[1], cx: A[2], ay: B[0], by: B[1], cy: B[2] };
+}
+function det3(m) {
+  return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+    m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+    m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+}
+function solve3(M, v) {
+  const det = det3(M);
+  if (abs(det) < 1e-3) { return null; }
+  const out = [];
+  for (let c = 0; c < 3; c++) {
+    const T = [[M[0][0], M[0][1], M[0][2]], [M[1][0], M[1][1], M[1][2]], [M[2][0], M[2][1], M[2][2]]];
+    for (let r = 0; r < 3; r++) { T[r][c] = v[r]; }
+    out.push(det3(T) / det);
+  }
+  return out;
+}
+
+// ---------- CALIBRACIÓN: DIBUJO ----------
+function drawCalib() {
+  noStroke(); fill(0, 60); rect(0, 0, width, height);
+  if (cal.mode === 1) { drawScan(); }
+  else if (cal.mode === 2) { drawTargets(); }
+  // cabecera
+  textAlign(CENTER, CENTER);
+  textFont(SANS);
+  fill(235, 235, 240, 190 + 50 * sin(frameCount * 0.08)); textSize(max(13, min(width * 0.026, 26)));
+  sp(cal.mode === 1 ? 'ESCANEANDO SALA' : 'CALIBRANDO MANO', width / 2, height * 0.06, 6);
+  fill(240, 210); textSize(max(13, min(width * 0.016, 17)));
+  text(cal.mode === 1 ? 'quedate quieto y en silencio mientras pasa la línea' : 'señalá cada punto con el dedo índice y mantenelo quieto', width / 2, height * 0.105);
+  textFont(MONO); textSize(13);
+  fill(255, rawTip ? color(150, 255, 190) : color(255, 150, 130));
+  text((rawTip ? '● mano detectada' : '○ no veo la mano') + '   ·   C / K / ESC para cancelar', width / 2, height * 0.14);
+  textFont(SERIF);
+}
+
+function drawScan() {
+  const vw = VW, vh = VH;
+  const cwV = (vw / CW) * tr.sc, chV = (vh / CH) * tr.sc;
+  const frac = constrain(cal.t / cal.dur, 0, 1);
+  const row = floor(min(frac, 0.999) * CH);
+  textFont(MONO); textAlign(CENTER, CENTER); textSize(13);
+  for (let r = 0; r < CH; r++) {
+    for (let c = 0; c < CW; c++) {
+      const x = tr.ox + c * cwV, y = tr.oy + r * chV;
+      noStroke();
+      if (r < row) { fill(235, 235, 240, 22); rect(x, y, cwV, chV); }
+      else if (r === row) { fill(245, 245, 250, 45); rect(x, y, cwV, chV); }
+      noFill(); stroke(235, 235, 240, 70); strokeWeight(1);
+      rect(x, y, cwV, chV);
+      if (r < row) {
+        const k = r * CW + c;
+        const g = 115 / max(10, cal.cg[k] / max(1, cal.cn[k]));
+        noStroke(); fill(245, 245, 250, 150);
+        text('x' + nf(constrain(g, 0.5, 4), 1, 1), x + cwV / 2, y + chV / 2);
+      }
+    }
+  }
+  // línea de escaneo con estela
+  const y = tr.oy + frac * vh * tr.sc;
+  const c2 = drawingContext;
+  const g = c2.createLinearGradient(0, y - 110, 0, y);
+  g.addColorStop(0, 'rgba(235,235,240,0)');
+  g.addColorStop(1, 'rgba(235,235,240,0.30)');
+  c2.fillStyle = g; c2.fillRect(tr.ox, y - 110, tr.dw, 110);
+  stroke(250, 250, 255, 245); strokeWeight(2); line(tr.ox, y, tr.ox + tr.dw, y);
+  noStroke(); fill(250, 250, 255, 230); textAlign(LEFT, CENTER);
+  text('SCAN ' + nf(frac * 100, 2, 0) + '%', tr.ox + 12, y - 12);
+  textAlign(CENTER, CENTER);
+}
+
+function drawTargets() {
+  // puntos ya registrados
+  noStroke();
+  for (let i = 0; i < cal.pairs.length; i++) {
+    fill(150, 255, 190, 220); ellipse(cal.pairs[i].sx, cal.pairs[i].sy, 12);
+  }
+  if (cal.idx < TARGETS.length) {
+    const tx = TARGETS[cal.idx][0] * width, ty = TARGETS[cal.idx][1] * height;
+    const pulse = sin(frameCount * 0.1) * 6;
+    noFill(); stroke(235, 235, 240, 230); strokeWeight(2);
+    ellipse(tx, ty, 50 + pulse); ellipse(tx, ty, 12);
+    line(tx - 40, ty, tx - 16, ty); line(tx + 16, ty, tx + 40, ty);
+    line(tx, ty - 40, tx, ty - 16); line(tx, ty + 16, tx, ty + 40);
+    stroke(255, 255, 255, 255); strokeWeight(4);
+    arc(tx, ty, 76, 76, -HALF_PI, -HALF_PI + TWO_PI * constrain(cal.holdT / 1, 0, 1));
+    noStroke(); fill(245, 245, 250, 220); textFont(MONO); textSize(13); textAlign(CENTER, CENTER);
+    text((cal.idx + 1) + ' / ' + TARGETS.length, tx, ty + 62);
+    textFont(SERIF);
+  }
+}
+
+// cajas de seguimiento: mano y movimiento del cuerpo
+function brackets(x0, y0, x1, y1, len) {
+  const l = min(len, (x1 - x0) / 2, (y1 - y0) / 2);
+  line(x0, y0, x0 + l, y0); line(x0, y0, x0, y0 + l);
+  line(x1, y0, x1 - l, y0); line(x1, y0, x1, y0 + l);
+  line(x0, y1, x0 + l, y1); line(x0, y1, x0, y1 - l);
+  line(x1, y1, x1 - l, y1); line(x1, y1, x1, y1 - l);
+}
+
+function drawTracker() {
+  push();
+  textFont(MONO); textSize(13); textAlign(LEFT, BOTTOM);
+  if (bodyBox) {
+    const cell = tr.dw / GW;
+    const x0 = tr.ox + bodyBox.x0 * cell, y0 = tr.oy + bodyBox.y0 * cell;
+    const x1 = tr.ox + (bodyBox.x1 + 1) * cell, y1 = tr.oy + (bodyBox.y1 + 1) * cell;
+    stroke(INK, 170); strokeWeight(1.5); noFill();
+    brackets(x0, y0, x1, y1, 22);
+    noStroke(); fill(INK, 200);
+    text('MOV ' + nf(motion * 100, 1, 1) + '%', x0, y0 - 4);
+  }
+  for (let h = 0; h < handsS.length; h++) {
+    const arr = handsS[h];
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let i = 0; i < arr.length; i++) {
+      if (!arr[i]) { continue; }
+      x0 = min(x0, arr[i].x); x1 = max(x1, arr[i].x);
+      y0 = min(y0, arr[i].y); y1 = max(y1, arr[i].y);
+    }
+    if (x0 > x1) { continue; }
+    x0 -= 16; y0 -= 16; x1 += 16; y1 += 16;
+    stroke(INK, 230); strokeWeight(2); noFill();
+    brackets(x0, y0, x1, y1, 20);
+    const c = arr[9];
+    if (c) {
+      strokeWeight(1); stroke(INK, 160);
+      line(c.x - 12, c.y, c.x + 12, c.y); line(c.x, c.y - 12, c.x, c.y + 12);
+      noStroke(); fill(INK, 230);
+      text('MANO ' + (h + 1) + ' · ' + round(c.x) + ',' + round(c.y), x0, y0 - 4);
+    }
+  }
+  pop();
+}
+
+// ---------- NARRADOR ----------
+// first = true: la línea pasa al principio de la cola (se usa para lo que dicen las personas en la etapa 4)
+function narrate(t, big, first) {
+  const o = { t: t, big: !!big };
+  if (first) { narr.q.unshift(o); } else { narr.q.push(o); }
+}
+
+function updateNarr(dt) {
+  if (narr.cur) {
+    narr.t += dt;
+    if (narr.t >= narr.dur) { narr.cur = null; narr.gap = 0.6; }
+  } else {
+    narr.gap = max(0, narr.gap - dt);
+    // mientras la explicación sube al encabezado, las líneas chicas esperan
+    if (narr.gap <= 0 && narr.q.length && cinePhase !== 3) {
+      narr.cur = narr.q.shift(); narr.t = 0;
+      narr.dur = 3.2 + narr.cur.t.length * 0.055;
+      cue();
+    }
+  }
+}
+
+// Líneas grandes: centradas en la pantalla (prólogo, cinemáticas, final).
+// Líneas chicas del juego: siempre en el encabezado fijo, debajo de "qué hacer".
+function drawNarr() {
+  if (!narr.cur) { return; }
+  const c = narr.cur, t = narr.t;
+  const a = constrain(min(t / 0.9, (narr.dur - t) / 0.9), 0, 1);
+  push();
+  textFont(SERIF); noStroke();
+  shadowOn(16);
+  fill(INK, a * 245);
+  if (c.big) {
+    const fin7 = stage === LAST && fin;   // en el final, más chica y arriba para no pisar a la persona
+    const sz = constrain(min(width * 0.034, height * 0.06), 22, 44) * (fin7 ? 0.78 : 1), lead = sz * 1.38;
+    textStyle(ITALIC); textSize(sz);
+    const L = wrapLines(c.t, min(width * (fin7 ? 0.62 : 0.74), fin7 ? 800 : 1000));
+    const y0 = height * (fin7 ? 0.37 : 0.44) - (L.length * lead) / 2 - (1 - a) * 8;
+    textAlign(CENTER, TOP);
+    for (let i = 0; i < L.length; i++) { text(L[i], width / 2, y0 + i * lead); }
+  } else {
+    let sz = NSZ;
+    const maxW = min(width * 0.8, 980);
+    textStyle(ITALIC); textSize(sz);
+    let L = wrapLines(c.t, maxW);
+    while (L.length > 2 && sz > 12) { sz--; textSize(sz); L = wrapLines(c.t, maxW); }
+    textAlign(CENTER, TOP);
+    for (let i = 0; i < L.length; i++) { text(L[i], width / 2, HEADER_NY + i * NLD - (1 - a) * 6); }
+  }
+  shadowOff();
+  pop();
+}
+
+function runScript() {
+  const L = SCRIPT[stage];
+  if (!L) { return; }
+  for (let i = 0; i < L.length; i++) {
+    const k = stage + '-' + i;
+    if (fired[k]) { continue; }
+    const e = L[i];
+    let ok;
+    if (e.f !== undefined) { ok = fin && finT >= e.f; }
+    else { ok = !fin && ((e.s !== undefined && stageT >= e.s) || (e.p !== undefined && prog >= e.p)); }
+    if (ok) {
+      fired[k] = 1;
+      narrate(e.t, e.f !== undefined);   // el cierre va grande y centrado
+    }
+  }
+}
+
+// ---------- PRÓLOGO ----------
+function startPro() {
+  inPro = true; proI = 0; proEnd = 0; fade = 0;
+  cinePhase = 0; instrK = 1;
+  initStage(1);
+  inv = 0; light = 0.08;
+}
+
+function updatePro(dt) {
+  if (!narr.cur && narr.q.length === 0 && narr.gap <= 0) {
+    if (proI < PRO.length) { narrate(PRO[proI++], true); }
+    else {
+      proEnd += dt; fade = min(1, proEnd / 1.2);
+      if (proEnd > 1.4) { inPro = false; proEnd = 0; initStage(1); }
+    }
+  }
+}
+
+// ---------- CINEMÁTICA ENTRE ETAPAS ----------
+function startCine(n) {
+  cinePhase = 1; cineT = 0; instrK = 0;
+  CINE[n - 1].forEach(t => narrate(t, true));
+}
+
+function updateCine(dt) {
+  fade = max(0, fade - dt * 0.8);
+  if (cinePhase === 1) {
+    if (!narr.cur && narr.q.length === 0 && narr.gap <= 0) { cinePhase = 2; cineT = 0; }
+  } else if (cinePhase === 2) {
+    cineT += dt;
+    const need = 3.5 + INSTR[stage - 1][1].length * 0.065;
+    if (cineT > min(need, 11)) { cinePhase = 3; instrK = 0; }
+  }
+}
+
+// ---------- ETAPAS: INIT ----------
+function initStage(n) {
+  stage = n; stageT = 0; prog = 0; fin = false; finT = 0; epi = 0;
+  phrases = []; letters = []; flowers = []; quiet = 0; sighCool = 0;
+  fired = {}; narr.q = []; narr.cur = null; narr.gap = 0.8; bubble = null;
+  inv = n >= INV_FROM ? 1 : 0;
+  if (n === 1) { constel = []; }
+  if (n === 3) { initStones(); }
+  if (n === 4) { initHelpers(); }
+  if (n === 5) { initBeat(); }
+  if (n === LAST) { initStage5(); }
+  // cinemática de la etapa (no durante el prólogo)
+  if (!inPro) { startCine(n); } else { cinePhase = 0; instrK = 1; }
+}
+
+function initStones() {
+  stones = [];
+  const m = min(width, height);
+  const names = shuffle(CARGAS).slice(0, 6);
+  const ys = [0.64, 0.56, 0.72, 0.6, 0.7, 0.58];
+  for (let i = 0; i < 6; i++) {
+    const x = width * (0.14 + 0.145 * i), y = height * ys[i];
+    stones.push({ x: x, y: y, hx: x, hy: y, r: m * random(0.038, 0.055), txt: names[i],
+      held: false, gone: false, ph: random(TWO_PI), shake: 0 });
+  }
+}
+
+// zona de juego de la etapa 4: debajo del encabezado
+function helperMinY() { return HDR + 112 * UIv; }
+
+function initHelpers() {
+  helpers = [];
+  const y0 = helperMinY(), y1 = height * 0.9;
+  const pos = [[.2, .06], [.78, 0], [.5, .38], [.15, .86], [.85, .8]];
+  const types = [0, 1, 0, 2, 1];           // 0 quieta, 1 se aleja (salvo que lo digas en voz alta), 2 se esconde si dudás
+  const notes = [392, 440, 523.25, 587.33, 659.25];
+  for (let i = 0; i < 5; i++) {
+    helpers.push({ x: pos[i][0] * width, y: lerp(y0, y1, pos[i][1]), r: min(width, height) * 0.075,
+      type: types[i], lit: false, a: 0.4, hes: 0, hid: 0, glow: 0, note: notes[i], ph: random(TWO_PI),
+      msg: AYUDAS[i], msgT: 0 });
+  }
+}
+
+function initBeat() {
+  bt = { next: 2, last: -9, per: 0.95, n: 0, used: -1, pulse: 0, good: 0, streak: 0, cool: 0, pMot: 0, pS: 0,
+    lastGoodT: 0, tol: 0.4 };
+}
+
+function initStage5() {
+  fig = { x: width * 0.74, y: height * 0.72, hold: 0, c: 0 };
+  critics = [];
+  for (let i = 0; i < 4; i++) {
+    const left = i % 2 === 0;
+    critics.push({ t: random(FRASES), x: left ? random(0.07, 0.16) * width : random(0.84, 0.93) * width,
+      y: random(height * 0.42, height * 0.66), vy: random(-1.2, 1.2), sz: random(10, 12) });
+  }
+}
+
+// ---------- LOOP ----------
+function draw() {
+  textFont(SERIF);
+  layout();
+  if (!started) { drawIntro(); return; }
+  DT = min(deltaTime / 1000, 0.05);
+  if (!videoReady && video.elt && video.elt.readyState >= 2 && video.elt.videoWidth > 0) {
+    videoReady = true;
+  }
+  if (!detecting) { tryStartDetect(); }
+  computeCover(); readCamera(); readMic(); readHands(DT);
+  updateParams();
+  if (cal.mode > 0) { updateCalib(DT); }
+  else {
+    updateNarr(DT);
+    if (inPro) { stageT = 0; updatePro(DT); }
+    else if (inCine()) { updateCine(DT); }   // el juego espera mientras suena la historia
+    else {
+      stageT += DT;
+      if (cinePhase === 3) { instrK += DT / 1.3; if (instrK >= 1) { instrK = 1; cinePhase = 0; } }
+      updateStage(DT);
+    }
+  }
+  clickHit = false;
+  updateAudio();
+
+  background(BG);
+  if (cal.mode > 0) {
+    tint(255, 235); mirrorImg(video, tr.ox, tr.oy, tr.dw, tr.dh); noTint();
+    drawCalib();
+  } else {
+    if (showCam) { tint(255, 70); image(lowImg, tr.ox, tr.oy, tr.dw, tr.dh); noTint(); }
+    drawBeam();
+    drawDust();
+    if (stage !== LAST) { drawConstel(); drawNet(); }
+    if (inPro) { drawProtag(); } else { drawStage(DT); }
+    drawBokeh();
+    drawLight();
+    if ((showTracker || handStage()) && !inPro && !inCine()) { drawSkeleton(1); }
+    if (showTracker) { drawTracker(); }
+    // velo que apaga el mundo mientras se cuenta la historia y se explica qué hacer
+    if (!inPro && cinePhase > 0) {
+      const va = cinePhase === 3 ? 0.84 * (1 - eio(instrK)) : (cinePhase === 1 ? 0.78 : 0.84);
+      noStroke(); fill(BG, va * 255); rect(0, 0, width, height);
+    }
+  }
+  drawGrain();
+  drawUI(DT);
+}
+
+// etapas donde la mano es protagonista
+function handStage() { return stage === 3 || stage === 4 || stage === LAST; }
+
+function updateParams() {
+  const i = stage - 1;
+  inv = lerp(inv, stage >= INV_FROM ? 1 : 0, 0.05);
+  BG = lerp(3, 208, inv);
+  INK = lerp(238, 26, inv);
+  const lt = [0.08 + 0.22 * prog, 0.30 + 0.08 * prog, 0.38 + 0.08 * prog, 0.46 + 0.1 * prog,
+    0.56 + 0.08 * prog, 0.64 + 0.2 * prog, 1][i];
+  light = lerp(light, lt, 0.03);
+  lag = lerp(lag, [0.05, 0.1, 0.2, 0.4, 0.55, 0.7, 1][i], 0.03);
+  const nt = [0.08, 0.2, 0.32, 0.45, 0.55, 0.65, 0.4][i] + (stage < LAST ? 0.12 * prog : 0);
+  netD = lerp(netD, nt, 0.03);
+  // enredo de los halos del protagonista
+  let ptT = [1 - 0.45 * prog, 0.95 - 0.5 * prog + 0.15 * quiet, 0.8 - 0.4 * prog, 0.5 - 0.3 * prog,
+    0.35 - 0.2 * prog, 0.2 - 0.18 * prog, 0][i];
+  if (inPro) { ptT = 0.3 + 0.9 * proI / PRO.length; }
+  pTang = lerp(pTang, max(0, ptT), 0.03);
+}
+
+function updateStage(dt) {
+  if (completing > 0) {
+    completing += dt;
+    fade = min(1, completing / 1.2);
+    if (completing > 1.4) { completing = 0; initStage(stage + 1); return; }
+  } else {
+    fade = max(0, fade - dt * 0.8);
+  }
+  if (fin) {
+    finT += dt;
+    // Al terminar la etapa, no deben seguir entrando frases de la cinemática
+    // por detrás de la placa final.
+    narr.cur = null;
+    narr.q = [];
+    narr.gap = 0;
+    return;
+  }
+  if (completing > 0) { return; }
+  runScript();
+
+  switch (stage) {
+    case 1:
+      if (s > 0.05) { prog += dt * 0.1 * constrain(s * 4, 0, 1); }
+      // cada suspiro enciende una estrella de la constelación
+      sighCool = max(0, sighCool - dt);
+      if (s > 0.18 && sighCool === 0) {
+        addConstel(random(width * 0.2, width * 0.8), random(HDR + 10, height * 0.55));
+        prog += 0.05; sighCool = 1.1;
+        tone(random([392, 440, 523.25]), 1.2, 0.05, 'sine');
+      }
+      prog = max(0, prog - dt * 0.01);
+      break;
+    case 2: {
+      quiet = lerp(quiet, s < 0.06 ? 1 : 0, 0.01);
+      const target = floor(lerp(1, 30, quiet));
+      if (phrases.length < target && frameCount % 12 === 0) { spawnPhrase(); }
+      if (s > 0.12 && frameCount % 3 === 0 && phrases.length) {
+        const p = phrases.splice(floor(random(phrases.length)), 1)[0];
+        dissolve(p);
+        if (random() < 0.35) { addConstel(p.x, p.y); }
+      }
+      // también se pueden deshacer tocándolas con la mano
+      for (let i = phrases.length - 1; i >= 0; i--) {
+        const p = phrases[i];
+        if (p.a < 0.5) { continue; }
+        for (let q = 0; q < pts.length; q++) {
+          if (dist(pts[q].x, pts[q].y, p.x, p.y) < p.sz * 2.4) {
+            dissolve(p); phrases.splice(i, 1); prog += 0.012;
+            if (random() < 0.4) { addConstel(p.x, p.y); }
+            break;
+          }
+        }
+      }
+      for (let i = 0; i < phrases.length; i++) {
+        phrases[i].g = min(1.6, phrases[i].g + dt * 0.12);
+        phrases[i].a = min(1, phrases[i].a + dt * 1.5);
+      }
+      prog += dt * 0.1 * constrain(s * 3, 0, 1);
+      prog = max(0, prog - dt * 0.01);
+      break;
+    }
+    case 3: updateStones(dt); break;
+    case 4: updateHelp(dt); break;
+    case 5: updateBeat(dt); break;
+    case 6: updateBreath(dt); break;
+    case 7: updateFinal(dt); break;
+  }
+  if (prog >= 1 && completing === 0 && stage < LAST) { completing = 0.001; }
+}
+
+function drawStage(dt) {
+  if (stage < LAST) { drawProtag(); }
+  switch (stage) {
+    case 2: draw2(dt); break;
+    case 3: drawStones(dt); break;
+    case 4: drawHelp(); break;
+    case 5: drawBeat(); break;
+    case 6: drawBreath(); break;
+    case 7: drawFinal(dt); break;
+  }
+  // sin manos detectadas, marcador del mouse
+  if (handStage() && handsS.length === 0 && !inCine()) {
+    noFill(); stroke(INK, 160); strokeWeight(2);
+    for (let i = 0; i < tips.length; i++) { ellipse(tips[i].x, tips[i].y, 26); }
+  }
+}
+
+// ---------- ESTÉTICA: HELPERS ----------
+function inkA(a) { const v = round(INK); return 'rgba(' + v + ',' + v + ',' + v + ',' + a + ')'; }
+
+// haz de luz diagonal con grano (referencia 1)
+function drawBeam() {
+  const a = (1 - inv) * (0.05 + 0.13 * light);
+  if (a < 0.004) { return; }
+  const c = drawingContext;
+  c.save();
+  c.translate(width * 0.5, height * 0.58);
+  c.rotate(-0.62);
+  const L = max(width, height) * 1.7;
+  const bands = [[min(width, height) * 0.34, a], [min(width, height) * 0.14, a * 0.8]];
+  for (let b = 0; b < bands.length; b++) {
+    const W = bands[b][0];
+    const g = c.createLinearGradient(0, -W, 0, W);
+    g.addColorStop(0, 'rgba(255,255,255,0)');
+    g.addColorStop(0.5, 'rgba(255,255,255,' + bands[b][1] + ')');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = g;
+    c.fillRect(-L / 2, -W, L, 2 * W);
+  }
+  c.restore();
+}
+
+// viñeta: el pozo se abre a medida que sube la luz
+function drawLight() {
+  const m = min(width, height);
+  const R = lerp(m * 0.14, max(width, height) * 1.05, pow(light, 1.3));
+  const cx = width / 2, cy = lerp(height * 0.14, height * 0.5, pow(light, 0.6));
+  const g = drawingContext.createRadialGradient(cx, cy, R * 0.05, cx, cy, R);
+  const vc = round(lerp(0, 150, inv)), va = lerp(0.97, 0.5, inv);
+  const mid = lerp(0.25, 0, light) * (1 - inv * 0.6);
+  g.addColorStop(0, 'rgba(' + vc + ',' + vc + ',' + vc + ',0)');
+  g.addColorStop(0.55, 'rgba(' + vc + ',' + vc + ',' + vc + ',' + mid + ')');
+  g.addColorStop(1, 'rgba(' + vc + ',' + vc + ',' + vc + ',' + va + ')');
+  drawingContext.fillStyle = g;
+  drawingContext.fillRect(0, 0, width, height);
+}
+
+function drawGrain() {
+  const c = drawingContext;
+  c.imageSmoothingEnabled = false;
+  blendMode(OVERLAY);
+  tint(255, 38);
+  image(grain, random(-30, 0), random(-30, 0), width + 30, height + 30);
+  noTint();
+  blendMode(BLEND);
+  c.imageSmoothingEnabled = true;
+}
+
+// esferas desenfocadas en primer plano (referencia 2).
+// En la etapa 7 se tiñen de a poco con los colores desaturados de las flores.
+function drawBokeh() {
+  const c = drawingContext, m = min(width, height);
+  const A = lerp(0.2, 0.85, inv);
+  const mixC = (stage === LAST && !inPro) ? constrain(flowers.length / 18 + fig.c * 0.6, 0, 1) : 0;
+  for (let i = 0; i < bokeh.length; i++) {
+    const b = bokeh[i];
+    const x = (b.x + sin(frameCount * 0.003 + b.ph) * 0.012) * width;
+    const y = (b.y + cos(frameCount * 0.0025 + b.ph) * 0.012) * height;
+    const r = b.r * m * (1 + 0.15 * (1 - netD));
+    const pc = PAL7[i % PAL7.length];
+    const cr = round(lerp(INK, pc[0], mixC * 0.6)), cg = round(lerp(INK, pc[1], mixC * 0.6)), cb = round(lerp(INK, pc[2], mixC * 0.6));
+    const g = c.createRadialGradient(x, y, 0, x, y, r * 1.5);
+    g.addColorStop(0, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + (A * 0.9) + ')');
+    g.addColorStop(0.55, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + (A * 0.55) + ')');
+    g.addColorStop(1, 'rgba(' + cr + ',' + cg + ',' + cb + ',0)');
+    c.fillStyle = g;
+    c.fillRect(x - r * 1.5, y - r * 1.5, r * 3, r * 3);
+  }
+}
+
+// polvo/nodos ambientales conectados (plexus). Más denso a medida que sube netD
+function drawDust() {
+  const n = floor(lerp(18, dust.length, netD)), c = drawingContext;
+  const P = [];
+  for (let i = 0; i < n; i++) {
+    const d = dust[i];
+    d.x += d.vx * DT; d.y += d.vy * DT;
+    if (d.x < -0.05) { d.x = 1.05; } if (d.x > 1.05) { d.x = -0.05; }
+    if (d.y < -0.05) { d.y = 1.05; } if (d.y > 1.05) { d.y = -0.05; }
+    P.push({ x: d.x * width + sin(frameCount * 0.01 + d.ph) * 9, y: d.y * height + cos(frameCount * 0.008 + d.ph) * 9, r: d.r });
+  }
+  const link = min(width, height) * lerp(0.16, 0.26, netD);
+  c.save();
+  c.lineWidth = 0.7;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const dd = dist(P[i].x, P[i].y, P[j].x, P[j].y);
+      if (dd < link) {
+        c.strokeStyle = inkA((1 - dd / link) * 0.35);
+        c.beginPath(); c.moveTo(P[i].x, P[i].y); c.lineTo(P[j].x, P[j].y); c.stroke();
+      }
+    }
+  }
+  c.fillStyle = inkA(0.55);
+  c.beginPath();
+  for (let i = 0; i < n; i++) { c.moveTo(P[i].x + P[i].r, P[i].y); c.arc(P[i].x, P[i].y, P[i].r, 0, TWO_PI); }
+  c.fill();
+  c.restore();
+}
+
+// constelación que se va armando con lo que lográs (suspiros, voces deshechas, personas alcanzadas)
+// las estrellas nuevas quedan debajo del encabezado para no ensuciar los textos
+function addConstel(x, y) {
+  const n = { x: constrain(x, 20, width - 20), y: constrain(y, HDR + 8, height - 20), born: millis(), links: [] };
+  const near = constel.map((q, i) => ({ i: i, d: dist(q.x, q.y, n.x, n.y) })).sort((a, b) => a.d - b.d).slice(0, 2);
+  near.forEach(o => n.links.push(o.i));
+  constel.push(n);
+  if (constel.length > 90) {
+    constel.shift();
+    constel.forEach(q => { q.links = q.links.map(l => l - 1).filter(l => l >= 0); });
+  }
+}
+
+function drawConstel() {
+  if (!constel.length) { return; }
+  const c = drawingContext, now = millis();
+  const cf = stage === LAST ? 0.3 : 1;   // en la última etapa la constelación se apaga para no ensuciar
+  c.save();
+  c.lineWidth = 0.9;
+  for (let i = 0; i < constel.length; i++) {
+    const q = constel[i], e = min(1, (now - q.born) / 900);
+    for (let k = 0; k < q.links.length; k++) {
+      const o = constel[q.links[k]];
+      if (!o) { continue; }
+      c.strokeStyle = inkA(0.5 * e * cf);
+      c.beginPath(); c.moveTo(q.x, q.y); c.lineTo(o.x, o.y); c.stroke();
+    }
+  }
+  c.shadowColor = inkA(0.8 * cf); c.shadowBlur = 10 * (1 - inv);
+  c.fillStyle = inkA(0.95 * cf);
+  c.beginPath();
+  for (let i = 0; i < constel.length; i++) {
+    const q = constel[i], e = min(1, (now - q.born) / 900), r = 3.6 * e;
+    c.moveTo(q.x + r, q.y); c.arc(q.x, q.y, r, 0, TWO_PI);
+  }
+  c.fill();
+  c.restore();
+}
+
+// la cámara convertida en red de nodos: tu cuerpo es una malla (referencias 2 y 3)
+function updateNet() {
+  const cell = tr.dw / GW;
+  const k1 = lerp(0.018, 0.06, netD), off = lerp(0.55, 0.3, netD);
+  const tt = frameCount * 0.004;
+  for (let j = 0; j < NY; j++) {
+    for (let i = 0; i < NX; i++) {
+      const gx = i * STEP + 2, gy = j * STEP + 2, idx = gy * GW + gx, k = j * NX + i;
+      const ex = slow[idx + 1] - slow[idx - 1], ey = slow[idx + GW] - slow[idx - GW];
+      const act = constrain(Math.sqrt(ex * ex + ey * ey) * k1 + trail[idx] * 0.7 - off, 0, 1);
+      nA[k] = lerp(nA[k], act, 0.25);
+      const jx = (noise(i * 0.4, j * 0.4, tt) - 0.5) * STEP * 1.6;
+      const jy = (noise(i * 0.4 + 50, j * 0.4, tt) - 0.5) * STEP * 1.6;
+      nX[k] = tr.ox + (gx + jx) * cell;
+      nY[k] = tr.oy + (gy + jy) * cell;
+    }
+  }
+}
+
+function drawNet() {
+  updateNet();
+  const c = drawingContext, vis = lerp(0.55, 1, netD);
+  c.save();
+  c.lineWidth = 0.8;
+  for (let pass = 0; pass < 2; pass++) {
+    c.strokeStyle = inkA((pass === 0 ? 0.22 : 0.55) * vis);
+    c.beginPath();
+    for (let j = 0; j < NY; j++) {
+      for (let i = 0; i < NX; i++) {
+        const k = j * NX + i, a = nA[k];
+        if (a < 0.1) { continue; }
+        const nb = [i < NX - 1 ? k + 1 : -1, j < NY - 1 ? k + NX : -1, (i < NX - 1 && j < NY - 1) ? k + NX + 1 : -1];
+        for (let q = 0; q < 3; q++) {
+          const o = nb[q];
+          if (o < 0) { continue; }
+          const b = nA[o];
+          if (b < 0.1) { continue; }
+          const strong = min(a, b) > 0.5;
+          if ((pass === 1) !== strong) { continue; }
+          c.moveTo(nX[k], nY[k]); c.lineTo(nX[o], nY[o]);
+        }
+      }
+    }
+    c.stroke();
+  }
+  c.fillStyle = inkA(0.85 * vis);
+  c.beginPath();
+  for (let k = 0; k < NX * NY; k++) {
+    const a = nA[k];
+    if (a < 0.1) { continue; }
+    const r = 0.8 + 2.8 * a;
+    c.moveTo(nX[k] + r, nY[k]); c.arc(nX[k], nY[k], r, 0, TWO_PI);
+  }
+  c.fill();
+  c.restore();
+}
+
+// halo de líneas concéntricas enredadas alrededor de una cabeza (referencia 1).
+// tang = 0 → círculos prolijos; tang alto → garabato
+function halo(x, y, r, tang, a, loops) {
+  push();
+  noFill(); stroke(INK, a); strokeWeight(0.8);
+  const t = frameCount * 0.008;
+  for (let i = 0; i < loops; i++) {
+    beginShape();
+    const rr = r * (0.55 + (i / loops) * 0.9);
+    for (let k = 0; k <= 36; k++) {
+      const ang = (k / 36) * TWO_PI;
+      const n = noise(cos(ang) * 0.9 + i * 0.37, sin(ang) * 0.9 + i * 1.7, t) - 0.5;
+      const rad = rr * (1 + n * tang * 1.1);
+      vertex(x + cos(ang) * rad, y + sin(ang) * rad * 0.95);
+    }
+    endShape();
+  }
+  pop();
+}
+
+// hilos que unen siluetas
+function thread(x1, y1, x2, y2, seed, a, amp) {
+  push();
+  noFill(); stroke(INK, a); strokeWeight(0.8);
+  const t = frameCount * 0.01;
+  const dx = y2 - y1, dy = x1 - x2, L = max(1, sqrt(dx * dx + dy * dy));
+  const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+  for (let i = 0; i < 3; i++) {
+    const o = (noise(seed + i * 3, t) - 0.5) * amp, o2 = (noise(seed + i * 3 + 9, t) - 0.5) * amp;
+    bezier(x1, y1, cx + dx / L * o, cy + dy / L * o, cx + dx / L * o2, cy + dy / L * o2, x2, y2);
+  }
+  pop();
+}
+
+// silueta. (x, y) = pies. pose 0 parada, 1 sentada/encorvada, 2 caminando. Devuelve la posición de la cabeza
+function figure(x, y, h, a, pose) {
+  noStroke(); fill(INK, a);
+  const w = h * 0.2;
+  let hx, hy;
+  if (pose === 1) {
+    hx = x + h * 0.07; hy = y - h * 0.56;
+    ellipse(hx, hy, h * 0.19);
+    push(); translate(x, y - h * 0.1); rotate(0.2); rect(-w / 2, -h * 0.46, w * 1.1, h * 0.46, w * 0.45); pop();
+    rect(x - w * 0.2, y - h * 0.1, h * 0.36, h * 0.1, h * 0.05);
+  } else {
+    hx = x; hy = y - h * 0.9;
+    ellipse(hx, hy, h * 0.2);
+    rect(x - w / 2, y - h * 0.78, w, h * 0.36, w * 0.45);
+    const sw = pose === 2 ? sin(frameCount * 0.03 + x) * h * 0.03 : 0;
+    rect(x - w * 0.45 + sw, y - h * 0.44, w * 0.38, h * 0.44, 4);
+    rect(x + w * 0.07 - sw, y - h * 0.44, w * 0.38, h * 0.44, 4);
+  }
+  return { x: hx, y: hy };
+}
+
+function protagPos() {
+  const m = min(width, height), H = m * 0.24, x = width * 0.5, y = height * 0.92;
+  return { x: x, y: y, h: H, hx: x + H * 0.07, hy: y - H * 0.56 };
+}
+
+function drawProtag() {
+  const P = protagPos();
+  push();
+  figure(P.x, P.y, P.h, 235, 1);
+  halo(P.hx, P.hy, P.h * 0.2, pTang, 200, 13);
+  pop();
+}
+
+// ---------- ESQUELETO DE LA MANO (puntillado) ----------
+function drawSkeleton(alpha) {
+  if (!handsS.length) { return; }
+  const c = drawingContext;
+  push();
+  c.shadowColor = 'rgba(255,255,255,' + (0.8 * (1 - inv)) + ')';
+  c.shadowBlur = 12 * (1 - inv);
+  for (let h = 0; h < handsS.length; h++) {
+    const arr = handsS[h];
+    stroke(INK, 220 * alpha); strokeWeight(3);
+    c.lineCap = 'round'; c.setLineDash([0.5, 7]);
+    for (let b = 0; b < BONES.length; b++) {
+      const p1 = arr[BONES[b][0]], p2 = arr[BONES[b][1]];
+      if (p1 && p2) { line(p1.x, p1.y, p2.x, p2.y); }
+    }
+    c.setLineDash([]); c.lineCap = 'butt';
+    noStroke();
+    for (let i = 0; i < arr.length; i++) {
+      const p = arr[i];
+      if (!p) { continue; }
+      const isTip = (i === 4 || i === 8 || i === 12 || i === 16 || i === 20);
+      fill(INK, 235 * alpha);
+      ellipse(p.x, p.y, isTip ? 9 : 5);
+    }
+    const t = arr[8];
+    if (t) {
+      noFill(); stroke(INK, 130 * alpha); strokeWeight(1.2);
+      ellipse(t.x, t.y, 34 + sin(frameCount * 0.1) * 4);
+    }
+  }
+  c.shadowBlur = 0;
+  pop();
+}
+
+// ---------- ETAPA 2 ----------
+function spawnPhrase() {
+  phrases.push({ t: random(FRASES), x: random(width * 0.12, width * 0.88), y: random(HDR + 34, height * 0.92),
+    sz: random(22, 56), g: 1, rot: random(-0.12, 0.12), a: 0 });
+}
+function dissolve(p) {
+  textFont(SERIF);
+  textStyle(ITALIC);
+  textSize(p.sz * p.g);
+  let x = p.x - textWidth(p.t) / 2;
+  for (let i = 0; i < p.t.length; i++) {
+    const ch = p.t[i];
+    const cw = textWidth(ch);
+    letters.push({ c: ch, x: x + cw / 2, y: p.y, vx: random(-2, 2), vy: random(-3, 1), r: random(-0.05, 0.05), sz: p.sz * p.g, life: 1 });
+    x += cw;
+  }
+  textStyle(NORMAL);
+}
+// letras que se desarman (etapas 2 y 3)
+function drawLetters(dt) {
+  textFont(SERIF);
+  textAlign(CENTER, CENTER);
+  textStyle(ITALIC);
+  shadowOn(12);
+  noStroke();
+  for (let i = letters.length - 1; i >= 0; i--) {
+    const l = letters[i];
+    l.x += l.vx; l.y += l.vy; l.vy += 0.05; l.life -= dt * 0.7;
+    if (l.life <= 0) { letters.splice(i, 1); continue; }
+    push(); translate(l.x, l.y); rotate(l.r * frameCount);
+    fill(INK, l.life * 220); textSize(l.sz); text(l.c, 0, 0); pop();
+  }
+  shadowOff();
+  textStyle(NORMAL);
+}
+function draw2(dt) {
+  textFont(SERIF);
+  textAlign(CENTER, CENTER);
+  textStyle(ITALIC);
+  shadowOn(12);
+  noStroke();
+  for (let i = 0; i < phrases.length; i++) {
+    const p = phrases[i];
+    push(); translate(p.x, p.y); rotate(p.rot);
+    fill(INK, p.a * 230); textSize(p.sz * p.g);
+    text(p.t, 0, 0); pop();
+  }
+  shadowOff();
+  textStyle(NORMAL);
+  drawLetters(dt);
+}
+
+// ---------- ETAPA 3: LO QUE CARGÁS (piedras que se llevan con la mano; la voz las vuelve livianas) ----------
+function outY() { return HDR + 24; }   // la línea de "afuera" queda justo debajo del encabezado
+
+function updateStones(dt) {
+  const m = min(width, height);
+  const voice = constrain((s - 0.05) * 4, 0, 1);
+  let heldN = 0, gone = 0;
+  for (let i = 0; i < stones.length; i++) { if (stones[i].held && !stones[i].gone) { heldN++; } }
+  for (let i = 0; i < stones.length; i++) {
+    const st = stones[i];
+    if (st.gone) { gone++; continue; }
+    let dmin = 1e9, near = null;
+    for (let q = 0; q < pts.length; q++) {
+      const d = dist(pts[q].x, pts[q].y, st.x, st.y);
+      if (d < dmin) { dmin = d; near = pts[q]; }
+    }
+    st.shake = lerp(st.shake, st.held ? voice : 0, 0.2);
+    if (st.held) {
+      if (!near || dmin > st.r * 3.4) { st.held = false; heldN--; }   // se te cayó: fuiste muy rápido
+      else {
+        // pesa: se mueve con velocidad limitada; la voz la hace más liviana
+        const step = min(dmin, m * (0.2 + 0.95 * voice) * dt);
+        if (dmin > 0.001) {
+          st.x += (near.x - st.x) / dmin * step;
+          st.y += (near.y - st.y) / dmin * step;
+        }
+        if (st.y < outY()) {
+          st.gone = true; st.held = false; gone++;
+          dissolve({ t: st.txt, x: st.x, y: st.y, sz: 28, g: 1 });
+          addConstel(st.x, st.y);
+          warmTone(random([392, 440, 523.25, 587.33, 659.25]));
+        }
+      }
+    } else {
+      if (near && dmin < st.r * 1.15 && heldN < 2) { st.held = true; heldN++; }
+      else {
+        // vuelve despacio a su lugar
+        st.x += (st.hx - st.x) * dt * 0.5;
+        st.y += (st.hy - st.y) * dt * 0.5;
+      }
+    }
+  }
+  prog = gone / stones.length;
+}
+
+function drawStones(dt) {
+  const P = protagPos(), c = drawingContext;
+  // línea de "afuera"
+  push();
+  stroke(INK, 70); strokeWeight(1); c.setLineDash([2, 9]);
+  line(width * 0.08, outY(), width * 0.92, outY());
+  c.setLineDash([]);
+  noStroke(); fill(INK, 195); textFont(MONO); textSize(13); textAlign(LEFT, BOTTOM);
+  sp('AFUERA', width * 0.08, outY() - 6, 4);
+  pop();
+  for (let i = 0; i < stones.length; i++) {
+    const st = stones[i];
+    if (st.gone) { continue; }
+    // hilo de cada piedra hacia vos (peso)
+    thread(st.x, st.y, P.hx, P.hy, i * 5 + 1, st.held ? 40 : 100, st.held ? 20 : 70);
+  }
+  for (let i = 0; i < stones.length; i++) {
+    const st = stones[i];
+    if (st.gone) { continue; }
+    const sx = st.x + (st.held ? random(-1, 1) * st.shake * 4 : sin(frameCount * 0.02 + st.ph) * 2);
+    const sy = st.y + (st.held ? random(-1, 1) * st.shake * 4 : cos(frameCount * 0.017 + st.ph) * 2);
+    push();
+    if (st.held) { c.shadowColor = inkA(0.7); c.shadowBlur = 18; }
+    noStroke(); fill(INK, st.held ? 55 : 30); ellipse(sx, sy, st.r * 2.2);
+    stroke(INK, st.held ? 230 : 150); strokeWeight(st.held ? 1.6 : 1); noFill();
+    ellipse(sx, sy, st.r * 2.2);
+    c.shadowBlur = 0;
+    // red de nodos interna
+    const N = 9;
+    stroke(INK, 70); strokeWeight(0.7);
+    for (let k = 0; k < N; k++) {
+      const a1 = k / N * TWO_PI + st.ph, a2 = ((k + 3) % N) / N * TWO_PI + st.ph;
+      line(sx + cos(a1) * st.r * 0.85, sy + sin(a1) * st.r * 0.85, sx + cos(a2) * st.r * 0.85, sy + sin(a2) * st.r * 0.85);
+    }
+    noStroke(); fill(INK, 200);
+    for (let k = 0; k < N; k++) {
+      const a1 = k / N * TWO_PI + st.ph;
+      ellipse(sx + cos(a1) * st.r * 0.85, sy + sin(a1) * st.r * 0.85, 3);
+    }
+    // nombre de lo que pesa
+    textFont(SERIF); textStyle(ITALIC); textAlign(CENTER, CENTER); textSize(constrain(width * 0.014, 14, 18));
+    shadowOn(10);
+    fill(INK, st.held ? 255 : 200);
+    text(st.txt, sx, sy + st.r * 1.6);
+    c.shadowBlur = 0;
+    pop();
+  }
+  drawLetters(dt);
+}
+
+// ---------- ETAPA 4: PEDIR AYUDA ----------
+function updateHelp(dt) {
+  const m = min(width, height), yMin = helperMinY();
+  if (bubble) { bubble.t += dt; if (bubble.t > bubble.dur) { bubble = null; } }
+  for (let i = 0; i < helpers.length; i++) {
+    const h = helpers[i];
+    if (h.lit) { h.glow = min(1, h.glow + dt * 2); continue; }
+    let dmin = 1e9, near = null;
+    for (let q = 0; q < pts.length; q++) {
+      const d = dist(pts[q].x, pts[q].y, h.x, h.y);
+      if (d < dmin) { dmin = d; near = pts[q]; }
+    }
+    if (h.hid > 0) {
+      h.hid -= dt; h.a = lerp(h.a, 0, 0.08);
+      if (h.hid <= 0) { h.x = random(width * 0.15, width * 0.85); h.y = random(yMin, height * 0.7); h.hes = 0; }
+      continue;
+    }
+    h.a = lerp(h.a, 0.55, 0.05);
+    if (dmin < h.r * 1.1) {
+      h.lit = true; warmTone(h.note);
+      addConstel(h.x, h.y - h.r);
+      // lo que dice la persona sale en un globito pegado a ella (reemplaza al anterior) y dura poco
+      bubble = { i: i, name: h.msg.n, msg: h.msg.m, t: 0, dur: constrain(5.2 + h.msg.m.length * 0.045, 5.8, 8.2) };
+      continue;
+    }
+    const voice = s > 0.08;   // pedir en voz alta
+    if (h.type === 1 && near && dmin < m * 0.3) {
+      const ang = atan2(h.y - near.y, h.x - near.x);
+      // si lo decís en voz alta, en vez de huir se acerca
+      const sp2 = voice ? -90 : 140;
+      h.x = constrain(h.x + cos(ang) * sp2 * dt, width * 0.08, width * 0.92);
+      h.y = constrain(h.y + sin(ang) * sp2 * dt, yMin, height * 0.9);
+    }
+    if (h.type === 2 && near && dmin < m * 0.3) {
+      h.hes += voice ? 0 : dt;
+      if (h.hes > 1.6) { h.hid = 3; }
+    } else {
+      h.hes = max(0, h.hes - dt);
+    }
+  }
+  let lit = 0;
+  for (let i = 0; i < helpers.length; i++) { if (helpers[i].lit) { lit++; } }
+  prog = lit / helpers.length;
+}
+function drawHelp() {
+  const P = protagPos(), m = min(width, height);
+  // hilos: de cada persona alcanzada hacia vos; tensión hacia las que tu mano se acerca
+  for (let i = 0; i < helpers.length; i++) {
+    const h = helpers[i], fh = h.r * 2.6, hx = h.x, hy = h.y - fh * 0.4;
+    if (h.lit) {
+      thread(hx, hy, P.hx, P.hy, i * 11, 150 * h.glow, 140);
+    } else if (h.hid <= 0 && pts.length) {
+      let dm = 1e9, nr = null;
+      for (let q = 0; q < pts.length; q++) {
+        const d = dist(pts[q].x, pts[q].y, hx, hy);
+        if (d < dm) { dm = d; nr = pts[q]; }
+      }
+      if (nr && dm < m * 0.5) { thread(nr.x, nr.y, hx, hy, i * 7 + 3, 140 * (1 - dm / (m * 0.5)), 60); }
+    }
+  }
+  const c = drawingContext;
+  for (let i = 0; i < helpers.length; i++) {
+    const h = helpers[i], fh = h.r * 2.6;
+    const al = lerp(h.a * 255, 255, h.glow);
+    push();
+    translate(sin(frameCount * 0.02 + h.ph) * 4, cos(frameCount * 0.017 + h.ph) * 4);
+    if (h.glow > 0) { c.shadowColor = inkA(h.glow); c.shadowBlur = 30 * h.glow; }
+    const hd = figure(h.x, h.y + fh * 0.5, fh, al, 2);
+    c.shadowBlur = 0;
+    halo(hd.x, hd.y, fh * 0.17, h.lit ? 0 : 1.1, al * 0.8, 10);
+    pop();
+  }
+  drawBubble();
+}
+
+// globito de diálogo: nombre de quien habla + mensaje, con una colita que apunta a su cabeza.
+// Va arriba de la persona; si no hay lugar (debajo del encabezado), va abajo.
+function drawBubble() {
+  if (!bubble) { return; }
+  const b = bubble, h = helpers[b.i];
+  if (!h) { return; }
+  const a = constrain(min(b.t / 0.3, (b.dur - b.t) / 0.5), 0, 1);
+  const fh = h.r * 2.6;
+  const nameS = max(13, round(13 * UIv)), msgS = constrain(width * 0.014, 16, 21), lead = msgS * 1.38;
+  push();
+  textFont(SERIF); textStyle(ITALIC); textSize(msgS);
+  const L = wrapLines(b.msg, min(width * 0.36, 420));
+  let tw = 0;
+  for (let i = 0; i < L.length; i++) { tw = max(tw, textWidth(L[i])); }
+  textFont(SANS); textStyle(BOLD); textSize(nameS);
+  const nm = b.name.toUpperCase() + ' · DICE';
+  tw = max(tw, textWidth(nm) * 1.25);
+  const padX = 16, padY = 12, bw = tw + padX * 2, bh = padY * 2 + nameS + 6 + L.length * lead;
+  const headX = h.x, headTop = h.y - fh * 0.4 - fh * 0.32;
+  let by = headTop - bh - 16, below = false;
+  if (by < HDR + 30) { by = h.y + fh * 0.55 + 16; below = true; }
+  const bx = constrain(headX - bw / 2, 12, width - bw - 12);
+  const tx = constrain(headX, bx + 22, bx + bw - 22);
+  const edgeY = below ? by : by + bh, tipY = below ? by - 14 : by + bh + 14;
+  drawingContext.shadowColor = 'rgba(0,0,0,0.25)'; drawingContext.shadowBlur = 14;
+  fill(BG, 248 * a); stroke(INK, 190 * a); strokeWeight(1.35);
+  rect(bx, by, bw, bh, 14);
+  drawingContext.shadowBlur = 0;
+  noStroke(); fill(BG, 238 * a);
+  triangle(tx - 9, edgeY, tx + 9, edgeY, constrain(headX, tx - 14, tx + 14), tipY);
+  stroke(INK, 150 * a); strokeWeight(1);
+  line(tx - 9, edgeY, constrain(headX, tx - 14, tx + 14), tipY);
+  line(tx + 9, edgeY, constrain(headX, tx - 14, tx + 14), tipY);
+  noStroke();
+  textAlign(LEFT, TOP);
+  fill(INK, 210 * a); sp(nm, bx + padX, by + padY, 2);
+  textFont(SERIF); textStyle(ITALIC); textSize(msgS); fill(INK, 255 * a);
+  for (let i = 0; i < L.length; i++) { text('“' + L[i] + '”', bx + padX, by + padY + nameS + 6 + i * lead); }
+  pop();
+}
+
+// ---------- ETAPA 5: LATIDO (seguir el ritmo con el cuerpo, una palmada, la voz o el clic) ----------
+// Un anillo se acerca al círculo central: cuando lo toca, es el latido. Al principio va rápido;
+// cuanto más lo acompañás, más se calma.
+function updateBeat(dt) {
+  bt.pulse = max(0, bt.pulse - dt * 3);
+  bt.good = max(0, bt.good - dt * 2.5);
+  bt.cool = max(0, bt.cool - dt);
+  if (stageT >= bt.next) {
+    bt.last = bt.next;
+    bt.n++;
+    bt.per = lerp(0.95, 1.35, prog);
+    bt.next += bt.per;
+    bt.pulse = 1;
+    thump(0.5);
+  }
+  // entradas: un gesto brusco (cuerpo), una palmada/sonido fuerte (voz) o un clic
+  // tolerancia generosa (±0.4 s) que crece si llevás un rato sin acertar
+  bt.tol = 0.4 + constrain((stageT - bt.lastGoodT - 10) / 20, 0, 0.3);
+  const mHit = motion > 0.007 && bt.pMot <= 0.007;
+  const vHit = s > 0.25 && bt.pS <= 0.25 && (stageT - bt.last) > 0.1;   // ignora el golpe del propio latido
+  bt.pMot = motion; bt.pS = s;
+  if ((mHit || vHit || clickHit) && bt.cool <= 0) { bt.cool = 0.2; beatHit(); }
+}
+
+function beatHit() {
+  const dPrev = stageT - bt.last, dNext = bt.next - stageT;
+  const idx = dPrev <= dNext ? bt.n : bt.n + 1;
+  const d = min(dPrev, dNext);
+  if (d < bt.tol && bt.used !== idx) {
+    bt.used = idx;
+    bt.streak++;
+    bt.good = 1;
+    bt.lastGoodT = stageT;
+    prog = min(1, prog + 0.09 + 0.015 * min(bt.streak, 4));
+    const m = min(width, height), a = random(TWO_PI), R = m * 0.15;
+    addConstel(width / 2 + cos(a) * R * 1.6, height * 0.52 + sin(a) * R * 1.6);
+    tone(random([523.25, 587.33, 659.25, 783.99]), 0.9, 0.05, 'sine');
+  } else if (bt.used !== idx) {
+    bt.streak = 0;   // fuera de ritmo: solo se corta la racha, no se pierde progreso
+  }
+}
+
+function drawBeat() {
+  const m = min(width, height), cx = width / 2, cy = height * 0.52, N = 40;
+  const R = m * (0.13 + 0.025 * bt.pulse + 0.012 * bt.good);
+  const u = constrain((bt.next - stageT) / max(0.2, bt.per), 0, 1);   // 1 = recién latió, 0 = por latir
+  push();
+  // anillo que se acerca
+  noFill(); stroke(INK, (1 - u) * 170); strokeWeight(1.4);
+  ellipse(cx, cy, R * 2 * (1 + 1.3 * u));
+  // anillo central con nodos y red interna
+  stroke(INK, 120); strokeWeight(0.8);
+  ellipse(cx, cy, R * 2);
+  stroke(INK, 60);
+  for (let i = 0; i < N; i++) {
+    const a1 = i / N * TWO_PI, a2 = ((i + 11) % N) / N * TWO_PI;
+    line(cx + cos(a1) * R, cy + sin(a1) * R, cx + cos(a2) * R, cy + sin(a2) * R);
+  }
+  noStroke(); fill(INK, 230 + 25 * bt.good);
+  for (let i = 0; i < N; i++) {
+    const a = i / N * TWO_PI;
+    ellipse(cx + cos(a) * R, cy + sin(a) * R, 4 + 4 * bt.pulse + 3 * bt.good);
+  }
+  // destello al acertar
+  if (bt.good > 0) {
+    const g = drawingContext.createRadialGradient(cx, cy, 0, cx, cy, R * 1.8);
+    g.addColorStop(0, 'rgba(255,255,255,' + (0.35 * bt.good) + ')');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    drawingContext.fillStyle = g;
+    drawingContext.fillRect(cx - R * 2, cy - R * 2, R * 4, R * 4);
+  }
+  // ventana de acierto: cuando se enciende "AHORA", cualquier gesto cuenta
+  const inWin = min(stageT - bt.last, bt.next - stageT) < bt.tol && bt.used !== (stageT - bt.last <= bt.next - stageT ? bt.n : bt.n + 1);
+  if (inWin) {
+    noFill(); stroke(INK, 200); strokeWeight(2);
+    ellipse(cx, cy, R * 2 + 14);
+  }
+  noStroke();
+  // la palabra va dentro del círculo; las instrucciones están en el encabezado
+  textFont(SANS); textAlign(CENTER, CENTER); textSize(inWin ? 16 : 13); fill(INK, inWin ? 255 : 190);
+  sp(bt.streak > 1 && !inWin ? 'x' + bt.streak : (inWin ? 'AHORA' : 'LATIDO'), cx, cy, 4);
+  pop();
+}
+
+// ---------- ETAPA 6: RESPIRAR ----------
+function updateBreath(dt) {
+  const ph = (stageT % 10) / 10;
+  exhale = ph > 0.4;
+  if (OPCION_ETAPA4 === 'A') {
+    const ok = s > 0.05 && s < 0.55;
+    if (ok) { prog = min(1, prog + dt * 0.07 * (exhale ? 1.3 : 0.8)); }
+    else { prog = max(0, prog - dt * 0.05); }
+  } else {
+    if (s > 0.2) { prog = min(1, prog + dt * s * 0.35 * (exhale ? 1.4 : 0.7)); }
+    if (still < 0.6) { prog = max(0, prog - dt * 0.12 * (1 - still)); }
+  }
+}
+function drawBreath() {
+  const m = min(width, height);
+  if (OPCION_ETAPA4 === 'A') {
+    const r = lerp(0.05, 0.55, prog) * m * (1 + 0.08 * sin(stageT * 1.1));
+    const g = drawingContext.createRadialGradient(width / 2, height * 0.52, 0, width / 2, height * 0.52, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.9)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    drawingContext.fillStyle = g; drawingContext.fillRect(0, 0, width, height);
+  } else {
+    // vidrio empañado: se despeja en parches a medida que prog sube (deja ver la red de tu cuerpo)
+    const cols = 40, rows = max(1, round(cols * height / width));
+    const cw = width / cols, ch = height / rows;
+    const th = lerp(-0.1, 0.95, prog);
+    noStroke();
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        const n = noise(i * 0.15, j * 0.15, stageT * 0.05);
+        const a = constrain((n - th) * 6, 0, 1);
+        if (a <= 0.01) { continue; }
+        fill(236, 240, 244, a * 215);
+        ellipse(i * cw + cw / 2, j * ch + ch / 2, cw * 1.9, ch * 1.9);
+      }
+    }
+  }
+  breathRing();
+}
+
+// círculo de nodos que se expande al inhalar (4 s) y se contrae al soltar (6 s)
+function breathRing() {
+  const m = min(width, height), ph = (stageT % 10) / 10;
+  let e = ph < 0.4 ? ph / 0.4 : 1 - (ph - 0.4) / 0.6;
+  e = e * e * (3 - 2 * e);
+  const R = m * (0.12 + 0.1 * e), cx = width / 2, cy = height * 0.52, N = 48;
+  push();
+  noFill(); stroke(INK, 120); strokeWeight(0.8);
+  beginShape();
+  for (let i = 0; i <= N; i++) { const a = i / N * TWO_PI; vertex(cx + cos(a) * R, cy + sin(a) * R); }
+  endShape();
+  noStroke(); fill(INK, 230);
+  for (let i = 0; i < N; i++) { const a = i / N * TWO_PI; ellipse(cx + cos(a) * R, cy + sin(a) * R, 4.5); }
+  textFont(SANS); textAlign(CENTER, CENTER); textSize(13); fill(INK, 190);
+  sp(exhale ? 'SOLTÁ' : 'INHALÁ', cx, cy, 4);
+  pop();
+}
+
+// ---------- ETAPA 7: SALIR Y OFRECER AYUDA ----------
+function updateFinal(dt) {
+  if (!fin && s > 0.12 && frameCount % 9 === 0 && flowers.length < 42) {
+    if (spawnFlower() && random() < 0.3) { tone(random([523, 587, 659, 784, 880]), 0.8, 0.05, 'sine'); }
+  }
+  for (let i = 0; i < flowers.length; i++) { flowers[i].t = min(1, flowers[i].t + dt * 0.8); }
+  for (let i = 0; i < critics.length; i++) {
+    const c = critics[i];
+    c.y += c.vy * dt;
+    if (c.y < HDR + 24) { c.y = height * 0.94; }
+    if (c.y > height * 0.94) { c.y = HDR + 24; }
+  }
+  const m = min(width, height);
+  let near = false;
+  for (let i = 0; i < pts.length; i++) {
+    if (dist(pts[i].x, pts[i].y, fig.x, fig.y - m * 0.03) < m * 0.1) { near = true; }
+  }
+  if (!fin) {
+    fig.hold = near ? fig.hold + dt : max(0, fig.hold - dt * 0.5);
+    const was = fig.c;
+    fig.c = constrain(fig.hold / 3, 0, 1);
+    prog = fig.c;
+    if (fig.c >= 1 && was < 1) {
+      fin = true;
+      [523, 659, 784].forEach((f, i) => setTimeout(() => warmTone(f), i * 180));
+    }
+  }
+}
+
+// una flor nueva en la franja de abajo: separada de las otras y lejos de la persona del final
+function spawnFlower() {
+  const m = min(width, height);
+  for (let k = 0; k < 14; k++) {
+    const x = random(width * 0.04, width * 0.96), y = random(height * 0.68, height * 0.97);
+    if (abs(x - fig.x) < width * 0.1) { continue; }
+    let ok = true;
+    for (let i = 0; i < flowers.length; i++) {
+      if (dist(x, y, flowers[i].x, flowers[i].y) < max(34, m * 0.055)) { ok = false; break; }
+    }
+    if (!ok) { continue; }
+    flowers.push({ x: x, y: y, t: 0, h: random(28, 44), ci: floor(random(PAL7.length)), ph: random(TWO_PI) });
+    return true;
+  }
+  return false;
+}
+
+// flor de colores desaturados: tallo verde grisáceo, hojas, pétalos y centro
+function drawFlower(f) {
+  const e = 1 - pow(1 - constrain(f.t, 0, 1), 3);
+  if (e <= 0.001) { return; }
+  const top = f.y - f.h * e, col = PAL7[f.ci];
+  const sway = sin(frameCount * 0.02 + f.ph) * 3 * e;
+  const ctx = drawingContext;
+  ctx.save(); ctx.globalAlpha *= e;
+  stroke(110, 134, 104, 165); strokeWeight(1.25); noFill();
+  line(f.x, f.y, f.x + sway, top);
+  noStroke(); fill(124, 150, 116, 155);
+  push(); translate(f.x + sway * 0.4, lerp(f.y, top, 0.45)); rotate(-0.7); ellipse(8 * e, 0, 17 * e, 6.5 * e); pop();
+  push(); translate(f.x + sway * 0.6, lerp(f.y, top, 0.7)); rotate(0.7); ellipse(-8 * e, 0, 15 * e, 6 * e); pop();
+  for (let q = 0; q < 6; q++) {
+    const a = q * TWO_PI / 6 + f.ph * 0.2;
+    push(); translate(f.x + sway, top); rotate(a);
+    fill(col[0], col[1], col[2], 185); ellipse(7 * e, 0, 10 * e, 6.5 * e);
+    pop();
+  }
+  fill(232, 208, 150, 210); ellipse(f.x + sway, top, 5 * e, 5 * e);
+  ctx.restore();
+}
+
+function drawFinal(dt) {
+  const m = min(width, height), k = fig.c, c = drawingContext;
+  // brotes de voz: flores de colores desaturados
+  for (let i = 0; i < flowers.length; i++) { drawFlower(flowers[i]); }
+  // críticas: chicas, al borde, y se apagan a medida que ofrecés la mano
+  textFont(SERIF);
+  textAlign(CENTER, CENTER); noStroke(); textStyle(ITALIC);
+  for (let i = 0; i < critics.length; i++) {
+    const q = critics[i];
+    fill(INK, 38 * (1 - k)); textSize(q.sz); text(q.t, q.x, q.y);
+  }
+  textStyle(NORMAL);
+  // la otra persona: su halo se desenreda mientras sostenés la mano cerca; la luz que le devolvés es cálida
+  const fh = m * 0.26, cy = fig.y - m * 0.03;
+  if (k > 0) {
+    const g = c.createRadialGradient(fig.x, cy, 0, fig.x, cy, m * 0.35);
+    g.addColorStop(0, 'rgba(238,204,164,' + (0.55 * k) + ')');
+    g.addColorStop(1, 'rgba(238,204,164,0)');
+    c.fillStyle = g; c.fillRect(fig.x - m * 0.35, cy - m * 0.35, m * 0.7, m * 0.7);
+  }
+  push();
+  const hd = figure(fig.x, fig.y + m * 0.1, fh, lerp(150, 255, k), 0);
+  halo(hd.x, hd.y, m * 0.075, 1.1 * (1 - k), 170, 10);
+  pop();
+  // hilo entre tu mano y la persona
+  let dm = 1e9, nr = null;
+  for (let q = 0; q < pts.length; q++) {
+    const d = dist(pts[q].x, pts[q].y, fig.x, cy);
+    if (d < dm) { dm = d; nr = pts[q]; }
+  }
+  if (nr && dm < m * 0.7) { thread(nr.x, nr.y, fig.x, cy, 21, 170 * (1 - dm / (m * 0.7)) + 60 * k, 90 * (1 - k) + 10); }
+  // final
+  if (fin && finT < 5.5) {
+    const a = constrain(finT / 1.2, 0, 1) * (1 - constrain((finT - 4.7) / 0.8, 0, 1));
+    noStroke();
+    shadowOn(16);
+    fill(INK, a * 255); textFont(SERIF); textStyle(ITALIC);
+    const ts = min(width * 0.07, height * 0.11, 80);
+    textAlign(CENTER, CENTER); textSize(ts);
+    text("Salir del pozo", width / 2, height * 0.12);
+    textStyle(NORMAL);
+    fill(INK, a * 210); textFont(SANS); textSize(constrain(min(width * 0.022, height * 0.035), 15, 26));
+    sp("quien salió, ofrece la mano", width / 2, height * 0.12 + ts * 0.8, 3);
+    shadowOff();
+  }
+  drawEpilogue();
+}
+
+// cierre: texto centrado verticalmente, con aire y flores distribuidas alrededor.
+function drawEpilogue() {
+  // La placa aparece después de que se desvanece la cinemática.
+  // El fondo y las flores entran progresivamente, sin frases anteriores por detrás.
+  epi = constrain((finT - 5.5) / 1.0, 0, 1);
+  if (epi <= 0) { return; }
+  push();
+  noStroke(); fill(BG, epi * 255); rect(0, 0, width, height);
+
+  // Flores en los márgenes: cada una brota en un momento distinto y crece suavemente.
+  const m = min(width, height), decor = [];
+  for (let i = 0; i < 24; i++) {
+    const side = i % 2 === 0 ? 0.035 : 0.965;
+    const x = width * (side + 0.012 * sin(i * 2.2));
+    const y = height * (0.10 + floor(i / 2) * 0.071 + 0.012 * cos(i * 1.4));
+    const t = constrain((finT - 5.5 - i * 0.075) / 0.85, 0, 1);
+    decor.push({ x, y, t, h: m * (0.032 + (i % 3) * 0.009), ci: (i + 2) % PAL7.length, ph: i * 2.13 });
+  }
+  for (let i = 0; i < 16; i++) {
+    const side = i % 4 < 2 ? 0.06 + (i % 2) * 0.055 : 0.83 + (i % 2) * 0.055;
+    const x = width * side;
+    const y = height * (0.88 + floor(i / 4) * 0.027);
+    const t = constrain((finT - 5.65 - i * 0.085) / 0.9, 0, 1);
+    decor.push({ x, y, t, h: m * (0.038 + (i % 4) * 0.008), ci: i % PAL7.length, ph: i * 1.71 });
+  }
+  for (const f of decor) { drawFlower(f); }
+
+  const cx = width / 2, w = min(width * 0.82, 900);
+  const sz = constrain(min(width * 0.016, height * 0.024), 13, 19);
+  const lead = sz * 1.42, gap = sz * 0.72;
+  const tsz = constrain(min(width * 0.046, height * 0.068), 29, 50);
+  const P = [
+    "La depresión no es debilidad ni falta de voluntad. Es una condición de salud, frecuente y con tratamiento.",
+    "Según la OMS, más de 280 millones de personas viven con depresión en el mundo.",
+    "Pedir ayuda no es rendirse: es el primer paso para salir. Y quien ya salió puede ofrecer la mano.",
+    "Si algo de esto te resultó cercano, contáselo a alguien de confianza. No hace falta tener todas las palabras."
+  ];
+  // Medimos el alto real del bloque completo para centrarlo verticalmente.
+  const small = sz * 0.86, smallLead = small * 1.48;
+  const creditSize = max(13, sz * 0.88);
+  let total = tsz * 1.15 + gap * 0.9;
+  textFont(SERIF); textStyle(NORMAL); textSize(sz);
+  for (const para of P) { total += wrapLines(para, w).length * lead + gap * 0.72; }
+  textFont(SANS); textStyle(NORMAL); textSize(small);
+  total += wrapLines("Si vos o alguien cercano lo está pasando mal, no hace falta poder solo.", w).length * smallLead;
+  total += small * 0.2;
+  total += wrapLines("Centro de Asistencia al Suicida · 135 (CABA y GBA) · (011) 5275-1135 (todo el país)", w).length * smallLead;
+  total += gap * 0.8;
+  textSize(creditSize);
+  total += wrapLines("TP3 - Diseño Multimedia II - De Simone, Gonzalez, Pleitel", w).length * creditSize * 1.45 + 28;
+  let y = max(height * 0.035, (height - total) / 2);
+
+  textFont(SERIF); fill(INK, epi * 255);
+  y = block("Salir del pozo", cx, y, w, tsz, tsz * 1.15, true);
+  y += gap * 0.9;
+  fill(INK, epi * 245);
+  for (const para of P) { y = block(para, cx, y, w, sz, lead, false) + gap * 0.72; }
+
+  textFont(SANS); fill(INK, epi * 235);
+  y = block("Si vos o alguien cercano lo está pasando mal, no hace falta poder solo.", cx, y, w, small, smallLead, false);
+  y = block("Centro de Asistencia al Suicida · 135 (CABA y GBA) · (011) 5275-1135 (todo el país)", cx, y + small * 0.2, w, small, smallLead, false);
+  y += gap * 0.8;
+  textFont(SANS); fill(INK, epi * 225);
+  y = block("TP3 - Diseño Multimedia II - De Simone, Gonzalez, Pleitel", cx, y, w, creditSize, creditSize * 1.45, false);
+  textFont(MONO); fill(INK, epi * 180);
+  block("R para volver a empezar", cx, y + 10, w, 12, 18, false);
+  pop();
+}
+
+// ---------- UI ----------
+function sp(str, x, y, ls) {
+  drawingContext.letterSpacing = ls + 'px';
+  text(str, x, y);
+  drawingContext.letterSpacing = '0px';
+}
+
+// Encabezado fijo del juego. Durante la cinemática, la explicación se ve grande y centrada (e = 0);
+// después se achica y sube hasta su lugar (e = 1) y queda ahí toda la etapa.
+function drawHeader(al) {
+  const c = drawingContext, bg = round(BG);
+  const e = cinePhase === 0 ? 1 : (cinePhase === 3 ? eio(instrK) : 0);
+  const ins = INSTR[stage - 1];
+  // fondo del encabezado: asegura que el texto se lea sobre la red, las estrellas y las frases
+  if (e > 0.01) {
+    const g = c.createLinearGradient(0, 0, 0, HDR + 26);
+    const a0 = 0.92 * e * al;
+    g.addColorStop(0, 'rgba(' + bg + ',' + bg + ',' + bg + ',' + a0 + ')');
+    g.addColorStop(0.8, 'rgba(' + bg + ',' + bg + ',' + bg + ',' + (a0 * 0.85) + ')');
+    g.addColorStop(1, 'rgba(' + bg + ',' + bg + ',' + bg + ',0)');
+    c.fillStyle = g; c.fillRect(0, 0, width, HDR + 26);
+  }
+  push();
+  noStroke();
+  shadowOn(14);
+  // título de la etapa (solo en la cinemática; en el encabezado va a la izquierda)
+  const ta = al * (1 - constrain(e * 2.5, 0, 1));
+  if (ta > 0.01) {
+    textFont(SERIF); textStyle(ITALIC); textAlign(CENTER, CENTER);
+    textSize(constrain(min(width * 0.05, height * 0.085), 28, 60));
+    fill(INK, ta * 255);
+    text(NOMBRES[stage - 1], width / 2, height * 0.27);
+  }
+  // etiqueta "qué hacer · con qué"
+  textFont(SANS); textStyle(NORMAL); textAlign(CENTER, CENTER);
+  textSize(lerp(constrain(width * 0.012, 13, 16), 13, e));
+  fill(INK, al * lerp(215, 200, e));
+  sp('QUÉ HACER · ' + ins[0], width / 2, lerp(height * 0.41, LY, e), lerp(6, 4, e));
+  // instrucción: de grande y centrada a chica y arriba
+  const maxS = min(width * 0.84, 1000);
+  let small = ISZ;
+  textSize(small);
+  while (wrapLines(ins[1], maxS).length > 2 && small > 13) { small--; textSize(small); }
+  const big = constrain(min(width * 0.027, height * 0.05), 20, 34);
+  const sz = lerp(big, small, e), mw = lerp(min(width * 0.7, 900), maxS, e);
+  fill(INK, al * lerp(255, 225, e));
+  block(ins[1], width / 2, lerp(height * 0.47, IY, e), mw, sz, sz * 1.38, false);
+  shadowOff();
+  pop();
+}
+
+function drawUI(dt) {
+  skipBtn.on = false;
+  if (fade > 0) { noStroke(); fill(0, fade * 255); rect(0, 0, width, height); }
+  textFont(SANS);
+  textAlign(CENTER, CENTER); noStroke();
+
+  // puntitos de etapa
+  for (let i = 1; i <= LAST; i++) {
+    const x = width / 2 + (i - (LAST + 1) / 2) * 22;
+    if (inPro) { fill(INK, 40); ellipse(x, 22, 6); }
+    else if (i === stage) { fill(INK, 230); ellipse(x, 22, 9); }
+    else if (i < stage) { fill(INK, 110); ellipse(x, 22, 6); }
+    else { fill(INK, 60); ellipse(x, 22, 6); }
+  }
+
+  const play = cal.mode === 0 && !inPro;
+  const hal = completing > 0 ? 1 - fade : 1;
+  if (play) {
+    // progreso de la etapa
+    if (!fin && !inCine()) {
+      fill(INK, 30); rect(0, height - 3, width, 3);
+      fill(INK, 170); rect(0, height - 3, width * prog, 3);
+    }
+    // nombre de la etapa, a la izquierda de los puntitos, una vez que la explicación ya subió
+    if (!fin && width > 760 && (cinePhase === 0 || (cinePhase === 3 && instrK > 0.5))) {
+      textFont(MONO); textAlign(LEFT, CENTER); textSize(13); fill(INK, 205 * hal);
+      sp(NOMBRES[stage - 1].toUpperCase(), 24, 22, 3);
+      textAlign(CENTER, CENTER);
+    }
+    // encabezado fijo con la explicación (no durante la historia ni en el final)
+    if (!fin && cinePhase !== 1) { drawHeader(hal); }
+    // pista (si te trabás un rato sin avanzar): ocupa el lugar de la narración, en el encabezado
+    const hints = ["un suspiro alcanza", "hablá, gritá, o deshacé las palabras con la mano",
+      "agarrá una piedra y llevala arriba, despacio · nombrala en voz alta y pesa menos",
+      "alcanzá las siluetas con la mano · decilo en voz alta",
+      "acompañá el latido cuando el anillo llega: un gesto, una palmada, un sonido o un clic",
+      OPCION_ETAPA4 === 'A' ? "un murmullo sostenido y parejo" : "soplá sobre el micrófono al exhalar · quedate quieto",
+      "acercale la mano"];
+    if (cinePhase === 0 && !fin && !narr.cur && narr.q.length === 0 && stageT > 12 && prog < 0.15) {
+      textFont(SANS); textStyle(NORMAL); textAlign(CENTER, TOP); textSize(NSZ - 2);
+      shadowOn(12);
+      fill(INK, 175 + 50 * sin(frameCount * 0.05));
+      text(hints[stage - 1], width / 2, HEADER_NY);
+      shadowOff();
+    }
+    // avisos de la cinemática
+    textFont(SANS); textStyle(NORMAL); textAlign(CENTER, CENTER); textSize(13);
+    if (cinePhase === 1) { fill(INK, 175); sp('clic para seguir', width / 2, height - 30, 3); }
+    if (cinePhase === 2 && cineT > 1.5) { fill(INK, 170 + 60 * sin(frameCount * 0.07)); sp('clic para empezar', width / 2, height * 0.88, 3); }
+    // botón para saltar la etapa si te trabás (aparece a los pocos segundos)
+    if (!fin && cinePhase === 0 && completing === 0 && stageT > 4) { drawSkipBtn(constrain((stageT - 4) / 2, 0, 1) * hal); }
+  }
+  // narración (grande en el centro, o chica en el encabezado)
+  if (cal.mode === 0) { drawNarr(); }
+  if (inPro && narr.cur) {
+    textFont(SANS); textAlign(CENTER, CENTER);
+    fill(INK, 175); textSize(13);
+    sp("clic para seguir", width / 2, height - 28, 3);
+  }
+  // aviso de calibración (abajo, para no pisar el encabezado)
+  if (toast.life > 0) {
+    toast.life -= dt;
+    textFont(SANS); textAlign(CENTER, CENTER); textStyle(NORMAL);
+    fill(INK, constrain(toast.life, 0, 1) * 235); textSize(15);
+    shadowOn(12);
+    sp(toast.t, width / 2, height - 52, 1);
+    shadowOff();
+  }
+  if (debug) {
+    fill(0, 170); rect(10, HDR + 30, 330, 170, 6);
+    fill(255); textAlign(LEFT, TOP); textSize(13);
+    text("etapa " + stage + "  prog " + nf(prog, 1, 2) + "  inv " + nf(inv, 1, 2) +
+      "\nmic s " + nf(s, 1, 2) + "  sens " + sens + "  piso " + nf(floorLvl, 1, 3) +
+      "\nmov " + nf(motion, 1, 3) + "  quieto " + nf(still, 1, 2) + "  red " + nf(netD, 1, 2) +
+      "\nbrillo manual x" + nf(camGain, 1, 2) + "  centro: luz x" + nf(gainMap[(GH / 2) * GW + GW / 2], 1, 2) +
+      "\nmanos det " + hands.length + " · válidas " + handsS.length + " · conf " +
+      (hands[0] && hands[0].confidence !== undefined ? nf(hands[0].confidence, 1, 2) : "-") +
+      "\nmapeo " + (mapOn ? "ON (err " + round(mapErr) + "px)" : "off") + "  espejo " + (mirror ? "ON" : "off") +
+      "  fps " + nf(frameRate(), 2, 0) + "\ncámara " + VW + "x" + VH + (detecting ? "  ml5 ok" : "  ml5 cargando…") +
+      "\ncine " + cinePhase + "  encabezado " + HDR + "px", 18, HDR + 38);
+  }
+  textFont(SERIF);
+}
+
+// pantalla de inicio: bloques centrados, con jerarquía clara (título > subtítulo > acción > notas)
+function drawIntro() {
+  background(3, 5, 8);
+  stage = 1; prog = 0; light = 0.12; inv = 0; BG = 3; INK = 238; netD = 0.08;
+  DT = 0.016;
+  drawBeam();
+  drawDust();
+  drawBokeh();
+  drawLight();
+  drawGrain();
+  noStroke();
+  const cx = width / 2;
+  const tS = constrain(min(width * 0.075, height * 0.125), 40, 96);
+  let y = height * 0.15;
+  // título
+  fill(255);
+  drawingContext.shadowColor = 'rgba(255,255,255,0.35)'; drawingContext.shadowBlur = 30;
+  textFont(SERIF);
+  drawingContext.letterSpacing = '4px';
+  y = block("salir del pozo", cx, y, width * 0.92, tS, tS * 1.1, true);
+  drawingContext.letterSpacing = '0px';
+  drawingContext.shadowBlur = 0;
+  // subtítulo: más grande, para que no quede perdido al lado del título
+  y += tS * 0.28;
+  const subS = constrain(tS * 0.38, 18, 34);
+  fill(222, 235);
+  textFont(SERIF);
+  y = block("una experiencia interactiva sobre la depresión y su superación", cx, y, min(width * 0.78, 900), subS, subS * 1.4, false);
+  // acción
+  y += subS * 1.7;
+  const goS = constrain(tS * 0.3, 17, 28);
+  fill(255, 170 + 80 * sin(frameCount * 0.05));
+  textFont(SANS);
+  drawingContext.letterSpacing = '3px';
+  y = block("hacé clic para empezar", cx, y, width * 0.8, goS, goS * 1.3, false);
+  drawingContext.letterSpacing = '0px';
+  // notas
+  const nS = constrain(min(width * 0.0125, height * 0.022), 13, 18), nL = nS * 1.55, nGap = nS * 0.85;
+  y = max(y + goS * 2.2, height * 0.62);
+  const nW = min(width * 0.72, 820);
+  textFont(SANS);
+  fill(205, 245);
+  y = block("Esta obra habla de depresión. Si en algún momento se vuelve demasiado, podés cerrarla cuando quieras.", cx, y, nW, nS, nL, false) + nGap;
+  fill(220, 245);
+  y = block("Vas a usar tu VOZ (micrófono), tu MANO (frente a la cámara) y tu CUERPO. En cada etapa vas a ver arriba qué hacer.", cx, y, nW, nS, nL, false) + nGap;
+  fill(195, 240);
+  y = block("Permití cámara y micrófono · usá auriculares (hay sonido ambiente) · F: pantalla completa", cx, y, nW, nS, nL, false) + nGap * 0.8;
+  fill(180, 235);
+  block("P pausa y volumen · S saltar prólogo · C scan de sala + mano · K calibrar mano · T tracker · V ver cámara · M sonido · D debug", cx, y, nW, nS * 0.85, nL * 0.85, false);
+  textFont(SERIF);
+}
+
+function keyPressed() {
+  if (keyCode === ESCAPE && cal.mode > 0) { cancelCalib(); return; }
+  if (key === ' ' || keyCode === ENTER) { skipLine(); return false; }
+  if (key >= '1' && key <= '7') { inPro = false; initStage(int(key)); }
+  else if (key === '0') { startPro(); }
+  else if (key === 'n' || key === 'N') { inPro = false; initStage(min(LAST, stage + 1)); }
+  else if (key === 'h' || key === 'H') { monitor = !monitor; }
+  else if (key === 'm' || key === 'M') { ambOn = !ambOn; say('sonido ambiente ' + (ambOn ? 'activado' : 'apagado')); }
+  else if (key === 'd' || key === 'D') { debug = !debug; }
+  else if (key === 'r' || key === 'R') { startPro(); }
+  else if (key === 'f' || key === 'F') { fullscreen(!fullscreen()); }
+  else if (key === 'c' || key === 'C') { startCalib(1); }
+  else if (key === 'k' || key === 'K') { startCalib(2); }
+  else if (key === 'l' || key === 'L') { resetCalib(); }
+  else if (key === 't' || key === 'T') { showTracker = !showTracker; }
+  else if (key === 'v' || key === 'V') { showCam = !showCam; }
+  else if (key === 'x' || key === 'X') { mirror = !mirror; mapOn = false; handsS = []; say('espejo ' + (mirror ? 'activado' : 'desactivado') + ' · recalibrá con C o K'); }
+  else if (key === '[') { camGain = max(0.3, camGain - 0.1); }
+  else if (key === ']') { camGain = min(5, camGain + 0.1); }
+  else if (keyCode === UP_ARROW) { sens += 1; }
+  else if (keyCode === DOWN_ARROW) { sens = max(1, sens - 1); }
+}
+
+// =====================================================================
+// MEJORAS v4.1: pausa/ayuda (tecla P), feedback de mic y mano, cierre en 3 páginas
+// (mapa de constelación con guardado como imagen, psicoeducación, cierre original).
+// Los teléfonos de AYUDA_LINEAS hay que mantenerlos actualizados antes de publicar.
+// =====================================================================
+// ---------- CONTENIDO (editable) ----------
+const AYUDA_LINEAS = [
+  { n: 'Centro de Asistencia al Suicida', t: '135 (CABA y GBA) · (011) 5275-1135 (todo el país)' }
+  // agregá acá otras líneas vigentes: { n: 'Nombre', t: 'teléfono' }
+];
+const AYUDA_URGENCIA = 'Si hay un riesgo inmediato, llamá al 911.';
+
+const PSICO = {
+  titulo: 'Lo que no siempre se ve',
+  intro: 'La depresión no siempre se nota como tristeza. A veces se parece a esto:',
+  signos: [
+    'Perder el interés o el placer por cosas que antes disfrutabas.',
+    'Dormir mucho más o mucho menos que antes, o despertarte de madrugada sin poder volver a dormir.',
+    'Comer mucho más o mucho menos, con cambios en el peso.',
+    'Que concentrarte, decidir o recordar cueste el doble.',
+    'Cansancio constante, como si el cuerpo fuera más lento.',
+    'Irritabilidad, culpa o sentir que no valés.',
+    'Pensar que no vale la pena seguir. Si aparece, es momento de pedir ayuda ya.'
+  ],
+  duracion: 'Cuando varias señales duran más de dos semanas y afectan tu día a día, vale la pena consultar. No hace falta tenerlas todas.',
+  tratLabel: 'Y TIENE TRATAMIENTO',
+  trat: 'La psicoterapia, la medicación (cuando un profesional la indica) o una combinación de ambas ayudan a muchas personas. A veces hay que probar más de una opción hasta encontrar la que te acompaña.',
+  nota: 'Esto no es un diagnóstico: solo un profesional de la salud puede evaluarlo.'
+};
+
+// ---------- ESTADO (nombres propios para no chocar con sketch.js) ----------
+let helpOpen = false, helpSnap = null, helpSuspended = false;
+let xb = [];                       // botones registrados en el cuadro actual
+let epiPage = 0, epiPageT = 0, mapTotal = 0;
+let hudT = 0, hudMsg = '', hudMsgT = 0, hudPrevHand = false, heardOnce = false, hudS = 0;
+
+// ---------- ENGANCHES (se envuelven las funciones originales) ----------
+const _extDraw = draw;
+draw = function () {
+  const dt = Math.min(deltaTime / 1000, 0.05);
+  xb = [];
+  if (helpOpen) { renderPaused(); return; }
+  _extDraw();
+  if (epiActive()) { epiPageT += dt; } else { epiPage = 0; epiPageT = 0; }
+  push();
+  drawInputHud(dt);
+  drawEpiNav();
+  drawHelpBtn();
+  pop();
+  textFont(SERIF);
+};
+
+const _extMousePressed = mousePressed;
+mousePressed = function () {
+  const id = xbHit();
+  if (id) { xbAct(id); return false; }
+  if (helpOpen) { return false; }
+  return _extMousePressed.apply(this, arguments);
+};
+
+const _extKeyPressed = keyPressed;
+keyPressed = function () {
+  if (helpOpen) {
+    if (keyCode === ESCAPE || key === ' ' || keyCode === ENTER || key === 'p' || key === 'P') { closeHelp(); }
+    return false;
+  }
+  if (key === 'p' || key === 'P') { openHelp(); return false; }
+  if (epiActive()) {
+    if (keyCode === RIGHT_ARROW || key === ' ' || keyCode === ENTER) { epiGo(1); return false; }
+    if (keyCode === LEFT_ARROW) { epiGo(-1); return false; }
+  }
+  return _extKeyPressed.apply(this, arguments);
+};
+
+// cuenta cuántos puntos sumó la persona en total (la constelación original guarda como máximo 90)
+const _extAddConstel = addConstel;
+addConstel = function (x, y) { mapTotal++; return _extAddConstel(x, y); };
+const _extInitStage = initStage;
+initStage = function (n) { if (n === 1) { mapTotal = 0; } return _extInitStage(n); };
+
+// el cierre original pasa a ser la página 3; las páginas 1 y 2 son nuevas
+const _extDrawEpilogue = drawEpilogue;
+drawEpilogue = function () {
+  const e = constrain((finT - 5.5) / 1.0, 0, 1);
+  if (e <= 0) { return; }
+  if (epiPage === 2) { _extDrawEpilogue(); return; }
+  push();
+  noStroke(); fill(BG, e * 255); rect(0, 0, width, height);
+  if (epiPage === 0) { drawEpiMap(e); } else { drawEpiInfo(e); }
+  pop();
+};
+
+// ---------- BOTONES ----------
+function xbtn(id, label, cx, cy, o) {
+  o = o || {};
+  textFont(SANS); textStyle(NORMAL); textSize(o.size || 14);
+  const w = textWidth(label) + 44, h = 36, x = cx - w / 2, y = cy - h / 2;
+  const over = mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h;
+  if (o.dark) {
+    if (o.primary) { fill(245, over ? 255 : 235); } else { fill(255, over ? 45 : 14); }
+    stroke(255, over ? 240 : 150);
+  } else {
+    if (o.primary) { fill(INK, over ? 255 : 225); } else { fill(255, over ? 150 : 80); }
+    stroke(INK, over ? 230 : 150);
+  }
+  strokeWeight(1); rect(x, y, w, h, 18);
+  noStroke();
+  if (o.primary) { fill(o.dark ? 20 : BG, 255); } else { fill(o.dark ? 255 : INK, 235); }
+  textAlign(CENTER, CENTER);
+  text(label, cx, cy + 1);
+  xb.push({ id: id, x: x, y: y, w: w, h: h });
+  return w;
+}
+
+function xbHit() {
+  for (let i = xb.length - 1; i >= 0; i--) {
+    const b = xb[i];
+    if (mouseX >= b.x && mouseX <= b.x + b.w && mouseY >= b.y && mouseY <= b.y + b.h) { return b.id; }
+  }
+  return null;
+}
+
+function xbAct(id) {
+  if (id === 'help') { openHelp(); }
+  else if (id === 'resume') { closeHelp(); }
+  else if (id === 'restart') { closeHelp(); if (started) { startPro(); } }
+  else if (id === 'save') { saveMap(); }
+  else if (id === 'prev') { epiGo(-1); }
+  else if (id === 'next') { epiGo(1); }
+}
+
+// ---------- 1. PAUSA / AYUDA ----------
+function drawHelpBtn() {
+  const lbl = width < 640 ? 'ayuda' : 'necesito parar / ayuda';
+  textFont(SANS); textStyle(NORMAL); textSize(13);
+  const w = textWidth(lbl) + 40, h = 36, x = 24, y = height - h - 24;
+  const over = mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h;
+  fill(BG, over ? 240 : 170); stroke(INK, over ? 240 : 150); strokeWeight(1);
+  rect(x, y, w, h, 18);
+  noStroke(); fill(INK, over ? 255 : 215);
+  textAlign(CENTER, CENTER);
+  text(lbl, x + w / 2, y + h / 2 + 1);
+  xb.push({ id: 'help', x: x, y: y, w: w, h: h });
+}
+
+function openHelp() {
+  if (helpOpen) { return; }
+  try {
+    const src = drawingContext.canvas;
+    helpSnap = document.createElement('canvas');
+    helpSnap.width = src.width; helpSnap.height = src.height;
+    helpSnap.getContext('2d').drawImage(src, 0, 0);
+  } catch (err) { helpSnap = null; }
+  helpOpen = true; xb = [];
+  helpSuspended = false;
+  if (typeof ctx !== 'undefined' && ctx && ctx.state === 'running') { ctx.suspend(); helpSuspended = true; }
+}
+
+function closeHelp() {
+  helpOpen = false; xb = []; helpSnap = null;
+  if (helpSuspended && ctx) { ctx.resume(); }
+  helpSuspended = false;
+}
+
+function renderPaused() {
+  push();
+  if (helpSnap) { drawingContext.drawImage(helpSnap, 0, 0, width, height); } else { background(BG); }
+  noStroke(); fill(0, 0, 0, 228); rect(0, 0, width, height);
+  const total = helpLayout(0, false);
+  helpLayout(max(height * 0.04, (height - total) / 2), true);
+  pop();
+  textFont(SERIF);
+}
+
+// mide (doDraw = false) o dibuja (doDraw = true) el panel de ayuda; devuelve el alto total
+
+
+// ---------- 3. FEEDBACK DE ENTRADA (mic + mano) ----------
+function drawInputHud(dt) {
+  if (!started) { return; }
+  hudT += dt;
+  if (inPro || cal.mode > 0) { return; }
+  hudS = lerp(hudS, Math.sqrt(constrain(s, 0, 1)), 0.35);
+  const handOn = handsS.length > 0, micOn = !!micAn;
+  if (handOn !== hudPrevHand) {
+    hudPrevHand = handOn;
+    if (handOn) { hudMsg = 'mano detectada'; hudMsgT = 2.2; }
+    else if (handStage() && !inCine()) { hudMsg = 'no veo tu mano'; hudMsgT = 2.2; }
+  }
+  if (!heardOnce && s > 0.07) { heardOnce = true; hudMsg = 'te escucho'; hudMsgT = 2.4; }
+  hudMsgT = max(0, hudMsgT - dt);
+
+  // iconos: [micrófono][barras de nivel][mano]
+  const y = 22, hx = width - 30, bx0 = hx - 38, mx0 = bx0 - 12;
+  push();
+  strokeWeight(1.4); noFill();
+  stroke(INK, micOn ? 200 : 100);
+  rect(mx0 - 3, y - 9, 6, 11, 3);
+  arc(mx0, y - 1, 12, 10, 0, PI);
+  line(mx0, y + 4, mx0, y + 7); line(mx0 - 3, y + 7, mx0 + 3, y + 7);
+  if (!micOn) { line(mx0 - 8, y + 9, mx0 + 8, y - 11); }
+  noStroke();
+  if (micOn) { fill(INK, 30 + 200 * hudS); rect(mx0 - 3, y - 9, 6, 11, 3); }
+  for (let i = 0; i < 5; i++) {
+    const lit = micOn && hudS * 5 > i + 0.15, bh = 5 + i * 2;
+    fill(INK, lit ? 225 : 55);
+    rect(bx0 + i * 5, y + 6 - bh, 3, bh, 1);
+  }
+  stroke(INK, handOn ? 235 : 100); strokeWeight(1.4);
+  if (handOn) { fill(INK, 55); } else { noFill(); }
+  rect(hx - 5, y - 1, 10, 8, 3);
+  noFill();
+  for (let i = 0; i < 4; i++) {
+    const fx = hx - 4 + i * 2.67;
+    line(fx, y - 1, fx, y - 6 - ((i === 1 || i === 2) ? 2 : 0));
+  }
+  line(hx - 5, y + 3, hx - 8, y);
+  pop();
+
+  // mensaje corto debajo de los iconos (por prioridad)
+  let msg = '', al = 0;
+  if (!micOn && hudT > 4) { msg = 'sin micrófono · revisá el permiso del navegador'; al = 235; }
+  else if (!videoReady && hudT > 5) { msg = 'sin cámara · revisá el permiso del navegador'; al = 235; }
+  else if (handStage() && !handOn && cinePhase === 0 && !fin && stageT > 6 && !mouseIsPressed) {
+    msg = detecting ? 'acercá la mano a la cámara · o usá el mouse' : 'seguimiento de manos no disponible · usá el mouse'; al = 210;
+  }
+  else if (hudMsgT > 0) { msg = hudMsg; al = 235 * constrain(hudMsgT / 0.6, 0, 1); }
+  else if (stage === 1 && cinePhase === 0 && stageT < 9) { msg = 'la barra se mueve con tu voz'; al = 200; }
+  if (msg) {
+    push();
+    textFont(SANS); textStyle(NORMAL); textSize(13);
+    const tw = textWidth(msg), pw = tw + 20;
+    noStroke(); fill(BG, 0.9 * al); rect(width - 22 - pw, 35, pw, 22, 11);
+    fill(INK, al); textAlign(RIGHT, CENTER); text(msg, width - 32, 46);
+    pop();
+  }
+}
+
+// ---------- 4. CIERRE EN PÁGINAS ----------
+function epiActive() { return stage === LAST && fin && finT > 6.2 && !inPro; }
+function epiGo(d) { epiPage = constrain(epiPage + d, 0, 2); epiPageT = 0; xb = []; }
+
+
+
+// página 1: la constelación que armó la persona
+
+
+// página 2: psicoeducación
+function drawEpiInfo(e) {
+  const W = min(width * 0.84, 820), top = height * 0.05, bottom = height - 150;
+  let sz = constrain(min(width * 0.0165, height * 0.025), 13, 19), total = 0;
+  for (let k = 0; k < 10; k++) {
+    total = infoLayout(top, sz, W, false, e);
+    if (total <= bottom - top || sz <= 13) { break; }
+    sz -= 1;
+  }
+  infoLayout(top + max(0, (bottom - top - total) / 2) * 0.6, sz, W, true, e);
+}
+
+
+
+// dibuja la constelación dentro de una caja (pantalla o imagen exportada). c = contexto 2D
+function paintConstel(c, box, t, o) {
+  const n = constel.length;
+  if (!n) { return; }
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (let i = 0; i < n; i++) {
+    x0 = Math.min(x0, constel[i].x); x1 = Math.max(x1, constel[i].x);
+    y0 = Math.min(y0, constel[i].y); y1 = Math.max(y1, constel[i].y);
+  }
+  const w = Math.max(x1 - x0, 1), h = Math.max(y1 - y0, 1);
+  let sc = Math.min(box.w / w, box.h / h, o.maxScale || 1.6);
+  if (n === 1) { sc = 1; }
+  const ox = box.x + (box.w - w * sc) / 2 - x0 * sc, oy = box.y + (box.h - h * sc) / 2 - y0 * sc;
+  const P = constel.map(q => ({ x: q.x * sc + ox, y: q.y * sc + oy }));
+  const per = o.anim ? 2.6 / n : 0;
+  const E = i => (o.anim ? Math.min(1, Math.max(0, (t - i * per) / 0.5)) : 1);
+  const rgba = (rgb, a) => 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + a + ')';
+  c.save();
+  c.lineWidth = o.line;
+  for (let i = 0; i < n; i++) {
+    const e = E(i);
+    if (e <= 0) { continue; }
+    const lk = constel[i].links;
+    for (let k = 0; k < lk.length; k++) {
+      const q = P[lk[k]];
+      if (!q) { continue; }
+      c.strokeStyle = rgba(o.ink, 0.42 * e);
+      c.beginPath(); c.moveTo(P[i].x, P[i].y); c.lineTo(q.x, q.y); c.stroke();
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const e = E(i);
+    if (e <= 0) { continue; }
+    const col = PAL7[i % PAL7.length];
+    c.shadowColor = rgba(col, 0.7); c.shadowBlur = o.glow * e;
+    c.fillStyle = rgba(col, 1);
+    c.beginPath(); c.arc(P[i].x, P[i].y, o.r * e, 0, Math.PI * 2); c.fill();
+  }
+  c.restore();
+}
+
+// ---------- GUARDAR EL MAPA COMO IMAGEN ----------
+function wrapCanvas(g, str, maxW) {
+  const words = str.split(' '), out = [];
+  let row = '';
+  for (let i = 0; i < words.length; i++) {
+    const t = row ? row + ' ' + words[i] : words[i];
+    if (g.measureText(t).width > maxW && row) { out.push(row); row = words[i]; } else { row = t; }
+  }
+  if (row) { out.push(row); }
+  return out;
+}
+
+function saveMap() {
+  try {
+    const W = 1080, H = 1350, cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    const bg = g.createRadialGradient(W / 2, H * 0.42, 80, W / 2, H * 0.42, H * 0.85);
+    bg.addColorStop(0, '#dedede'); bg.addColorStop(1, '#b9b9b9');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    g.textAlign = 'center'; g.textBaseline = 'top';
+    g.fillStyle = '#1a1a1a'; g.font = 'italic 78px Georgia, serif';
+    g.fillText('Tu mapa', W / 2, 90);
+    g.fillStyle = 'rgba(26,26,26,0.85)'; g.font = '30px Georgia, serif';
+    wrapCanvas(g, 'Cada punto es algo que hice para salir del pozo.', 800)
+      .forEach((l, i) => g.fillText(l, W / 2, 195 + i * 42));
+    g.strokeStyle = 'rgba(26,26,26,0.18)'; g.lineWidth = 2; g.strokeRect(70, 290, 940, 760);
+    paintConstel(g, { x: 110, y: 330, w: 860, h: 680 }, 0, { anim: false, ink: [26, 26, 26], r: 9, line: 1.8, glow: 18, maxScale: 2.4 });
+    g.fillStyle = '#1a1a1a'; g.font = 'italic 40px Georgia, serif';
+    g.fillText('quien salió, ofrece la mano', W / 2, 1100);
+    g.fillStyle = 'rgba(26,26,26,0.8)'; g.font = '24px Helvetica Neue, Arial, sans-serif';
+    g.fillText('Salir del pozo · una experiencia interactiva sobre la depresión', W / 2, 1170);
+    g.fillText('TP3 - Diseño Multimedia II - De Simone, Gonzalez, Pleitel', W / 2, 1208);
+    g.font = '21px Helvetica Neue, Arial, sans-serif'; g.fillStyle = 'rgba(26,26,26,0.7)';
+    const l0 = AYUDA_LINEAS[0];
+    if (l0) {
+      wrapCanvas(g, '¿Necesitás hablar con alguien? ' + l0.n + ' · ' + l0.t, 940)
+        .forEach((l, i) => g.fillText(l, W / 2, 1262 + i * 28));
+    }
+    cv.toBlob(function (b) {
+      if (!b) { say('no se pudo guardar la imagen'); return; }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b);
+      a.download = 'salir-del-pozo-mi-mapa.png';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+      say('mapa guardado como imagen');
+    }, 'image/png');
+  } catch (err) {
+    console.warn('No se pudo guardar el mapa:', err);
+    say('no se pudo guardar la imagen');
+  }
+}
+
+// =====================================================================
+// MEJORAS v4.2 (integradas): frases finales en el cierre, redimensionar sin perder progreso,
+// saltar prólogo (S), volumen en la pausa, "Tu mapa" suena, tutorial de entrada, textos >= 13 px.
+// Los ganchos usan los identificadores directamente (no window.*): funcionan en cualquier entorno de p5.
+// =====================================================================
+
+// ---------- ESTADO NUEVO ----------
+let masterVol = 1, volDrag = false, volBox = null;
+let rzW = 0, rzH = 0;
+let tut = { on: false, step: 0, t: 0, hold: 0, done: 0 };
+let tutArmed = false, tutDone = false;
+let mapSndIdx = 0, mapSndT = 0, mapEnded = false;
+
+try {
+  const sv = parseFloat(localStorage.getItem('pozo_vol'));
+  if (!isNaN(sv)) { masterVol = Math.min(1, Math.max(0, sv)); }
+} catch (err) { /* sin localStorage: se usa el valor por defecto */ }
+
+// ---------- 4. VOLUMEN MAESTRO ----------
+// Todo lo que el código conecta a ctx.destination pasa por un único nodo de ganancia.
+function volGain() { return masterVol * masterVol; }   // curva cuadrática: más fino en volúmenes bajos
+
+// nodo maestro: todo el audio sale por acá (en lugar de ctx.destination)
+function outNode() {
+  if (!ctx) { return null; }
+  if (!ctx.__m) {
+    ctx.__m = ctx.createGain();
+    ctx.__m.gain.value = volGain();
+    ctx.__m.connect(ctx.destination);
+  }
+  return ctx.__m;
+}
+
+function setVolume(v) {
+  masterVol = Math.min(1, Math.max(0, v));
+  try { localStorage.setItem('pozo_vol', String(masterVol)); } catch (err) { /* nada */ }
+  if (ctx && ctx.__m) { ctx.__m.gain.value = volGain(); }
+}
+
+// en pausa el audio está suspendido: se reanuda un instante para que se oiga el nivel elegido
+function previewVol() {
+  if (typeof ctx === 'undefined' || !ctx) { return; }
+  const go = function () {
+    tone(440, 0.7, 0.12, 'sine'); tone(660, 0.7, 0.05, 'sine');
+    if (helpOpen && helpSuspended) {
+      setTimeout(function () { if (helpOpen && ctx.state === 'running') { ctx.suspend(); } }, 1100);
+    }
+  };
+  if (ctx.state === 'suspended') { ctx.resume().then(go); } else { go(); }
+}
+
+function volHit() {
+  return !!volBox && mouseX >= volBox.x - 14 && mouseX <= volBox.x + volBox.w + 14 &&
+    mouseY >= volBox.y - 18 && mouseY <= volBox.y + 18;
+}
+function volFromMouse() { if (volBox) { setVolume((mouseX - volBox.x) / volBox.w); } }
+
+function mouseDragged() { if (volDrag) { volFromMouse(); return false; } }
+function mouseReleased() { if (volDrag) { volDrag = false; previewVol(); return false; } }
+
+// panel de pausa con deslizador de volumen (reemplaza al de v4.1)
+function helpLayout(y0, doDraw) {
+  const cx = width / 2, w = min(width * 0.82, 740);
+  const tsz = constrain(min(width * 0.06, height * 0.095), 32, 64);
+  const sz = constrain(min(width * 0.0175, height * 0.027), 15, 22), lead = sz * 1.45, gap = sz * 0.9;
+  const sm = max(13, round(sz * 0.78));
+  let y = y0;
+  noStroke(); textAlign(CENTER, TOP);
+  const para = (str, size, ld, italic, font, a) => {
+    textFont(font); textStyle(italic ? ITALIC : NORMAL); textSize(size);
+    const L = wrapLines(str, w);
+    if (doDraw) {
+      fill(245, a); textAlign(CENTER, TOP);
+      for (let i = 0; i < L.length; i++) { text(L[i], cx, y + i * ld); }
+    }
+    y += L.length * ld;
+  };
+  textFont(SERIF); textStyle(ITALIC); textSize(tsz);
+  if (doDraw) { fill(250); textAlign(CENTER, TOP); text('Pausa', cx, y); }
+  y += tsz * 1.2 + gap * 0.5;
+  para('Podés parar cuando quieras. Cerrar la pantalla también está bien.', sz * 1.1, lead * 1.1, false, SERIF, 245);
+  y += gap * 0.6;
+  para('Si vos o alguien cercano lo está pasando mal, no hace falta poder solo.', sz, lead, true, SERIF, 225);
+  y += gap * 1.4;
+  for (let i = 0; i < AYUDA_LINEAS.length; i++) {
+    para(AYUDA_LINEAS[i].n.toUpperCase(), sm, sm * 1.5, false, SANS, 205);
+    para(AYUDA_LINEAS[i].t, sz * 1.15, lead * 1.15, false, SERIF, 255);
+    y += gap * 0.8;
+  }
+  para(AYUDA_URGENCIA, sz, lead, false, SERIF, 235);
+  y += gap * 1.4;
+
+  // volumen
+  para('VOLUMEN', sm, sm * 1.5, false, SANS, 215);
+  const sw = min(width * 0.6, 360), sx = cx - sw / 2, sy = y + 18;
+  if (doDraw) {
+    volBox = { x: sx, y: sy, w: sw };
+    strokeCap(ROUND);
+    stroke(255, 110); strokeWeight(4); line(sx, sy, sx + sw, sy);
+    stroke(255, 240); line(sx, sy, sx + sw * masterVol, sy);
+    noStroke(); fill(255); ellipse(sx + sw * masterVol, sy, 22);
+  }
+  y += 40;
+  para(round(masterVol * 100) + ' %' + (masterVol === 0 ? '  ·  silencio' : ''), sm, sm * 1.5, false, SANS, 225);
+  y += gap * 1.2;
+
+  if (doDraw) {
+    textFont(SANS); textStyle(NORMAL); textSize(14);
+    const w1 = textWidth('seguir') + 44, w2 = textWidth('volver al inicio') + 44, tot = w1 + w2 + 18;
+    xbtn('resume', 'seguir', cx - tot / 2 + w1 / 2, y + 18, { dark: true, primary: true });
+    xbtn('restart', 'volver al inicio', cx + tot / 2 - w2 / 2, y + 18, { dark: true });
+  }
+  y += 36 + 14;
+  para('ESC o espacio para seguir  ·  ← → volumen', 13, 19, false, MONO, 205);
+  return y - y0;
+}
+
+// ---------- 2. REDIMENSIONAR SIN PERDER EL PROGRESO ----------
+// Se reescalan las posiciones existentes en vez de recrear los objetos.
+function windowResized() {
+  const ow = rzW || width, oh = rzH || height;
+  resizeCanvas(windowWidth, windowHeight);
+  layout();
+  rescaleWorld(ow, oh, width, height);
+  rzW = width; rzH = height;
+}
+
+function rescaleWorld(ow, oh, nw, nh) {
+  if (!ow || !oh || (ow === nw && oh === nh)) { return; }
+  const wr = nw / ow, hr = nh / oh, mr = Math.min(nw, nh) / Math.min(ow, oh);
+  const mv2 = function (o) { o.x *= wr; o.y *= hr; };
+  stones.forEach(function (st) { mv2(st); st.hx *= wr; st.hy *= hr; st.r *= mr; });
+  helpers.forEach(function (h) { mv2(h); h.r *= mr; if (stage === 4) { h.y = Math.max(h.y, helperMinY()); } });
+  flowers.forEach(mv2);
+  critics.forEach(mv2);
+  phrases.forEach(mv2);
+  letters.forEach(mv2);
+  constel.forEach(mv2);
+  fig.x *= wr; fig.y *= hr;
+  if (mapOn) {   // la calibración de la mano vive en coordenadas de pantalla
+    aff.ax *= wr; aff.bx *= wr; aff.cx *= wr;
+    aff.ay *= hr; aff.by *= hr; aff.cy *= hr;
+  }
+  handsS = [];
+}
+
+// ---------- 3. SALTAR PRÓLOGO ----------
+function skipPrologue() {
+  inPro = false; proEnd = 0;
+  narr.q = []; narr.cur = null; narr.gap = 0;
+  fade = 0;
+  initStage(1);
+}
+
+function drawSkipProBtn() {
+  const lbl = 'saltar prólogo  ›';
+  textFont(SANS); textStyle(NORMAL); textSize(14);
+  const w = textWidth(lbl) + 44;
+  xbtn('skippro', lbl, width - 24 - w / 2, height - 24 - 18, { size: 14 });
+}
+
+// ---------- 6. TUTORIAL DE ENTRADA ----------
+// Se intercala entre el prólogo y la cinemática de la etapa 1. El juego queda en pausa mientras dura.
+const _x2StartPro = startPro;
+startPro = function () {
+  tutArmed = !tutDone;
+  tut.on = false;
+  return _x2StartPro.apply(this, arguments);
+};
+
+const _x2StartCine = startCine;
+startCine = function (n) {
+  if (n === 1 && tutArmed && !tutDone && !inPro) {
+    tutArmed = false;
+    tutStart();
+    cinePhase = 1; cineT = 0; instrK = 0;   // congela el juego (misma lógica que una cinemática)
+    return;
+  }
+  return _x2StartCine.apply(this, arguments);
+};
+
+const _x2UpdateCine = updateCine;
+updateCine = function (dt) {
+  if (tut.on) {
+    fade = max(0, fade - dt * 0.8);
+    updateTut(dt);
+    return;
+  }
+  return _x2UpdateCine.apply(this, arguments);
+};
+
+// saltar de etapa con las teclas durante el tutorial lo cancela
+const _x2InitStage = initStage;
+initStage = function (n) {
+  if (tut.on) { tut.on = false; tutDone = true; }
+  return _x2InitStage.apply(this, arguments);
+};
+
+function tutStart() { tut = { on: true, step: 0, t: 0, hold: 0, done: 0 }; }
+
+function tutNext() {
+  tut.step++; tut.t = 0; tut.hold = 0;
+  warmTone(tut.step === 1 ? 523.25 : 659.25);
+}
+
+function tutEnd() {
+  tut.on = false; tutDone = true; fade = 0;
+  _x2StartCine(1);   // ahora sí, la cinemática de la etapa 1
+}
+
+function updateTut(dt) {
+  tut.t += dt;
+  if (tut.step === 0) {
+    if (s > 0.1) { tut.hold += dt; } else { tut.hold = max(0, tut.hold - dt * 0.5); }
+    if (tut.hold > 0.5) { tutNext(); }
+  } else if (tut.step === 1) {
+    const present = handsS.length > 0 || mouseIsPressed;
+    if (present) { tut.hold += dt; } else { tut.hold = max(0, tut.hold - dt); }
+    if (tut.hold > 1) { tutNext(); }
+  } else {
+    tut.done += dt;
+    if (tut.done > 2) { tutEnd(); }
+  }
+}
+
+function drawTut() {
+  push();
+  noStroke(); fill(BG, 232); rect(0, 0, width, height);
+  const cx = width / 2, sz = constrain(min(width * 0.03, height * 0.05), 20, 34);
+  const tsz = constrain(min(width * 0.05, height * 0.08), 30, 60);
+  textFont(SERIF); textStyle(ITALIC); textAlign(CENTER, TOP); textSize(tsz);
+  fill(INK, 255); text('Antes de entrar', cx, height * 0.13);
+  let y = height * 0.13 + tsz * 1.25;
+  const ss = max(15, sz * 0.62);
+  fill(INK, 230);
+  y = block('Un minuto para dejar todo listo. Podés omitirlo cuando quieras.', cx, y, min(width * 0.76, 760), ss, ss * 1.45, false) + sz * 1.3;
+  const T = ['Decí «hola» en voz alta.', 'Levantá una mano frente a la cámara.', 'Todo listo. Cuando quieras, entramos.'];
+  fill(INK, 255);
+  y = block(T[tut.step], cx, y, min(width * 0.8, 820), sz * 1.15, sz * 1.15 * 1.35, false) + sz * 1.2;
+
+  // medidor de voz
+  const nb = 14, bw = 8, gp = 6, bx0 = cx - (nb * (bw + gp) - gp) / 2, by0 = y + 40;
+  const lv = (tut.step === 0 && micAn) ? hudS : 0;
+  noStroke();
+  for (let i = 0; i < nb; i++) {
+    const bh = 6 + i * 1.6, lit = lv * nb > i + 0.3;
+    fill(INK, lit ? 245 : 80);
+    rect(bx0 + i * (bw + gp), by0 - bh, bw, bh, 2);
+  }
+  // progreso del paso actual
+  if (tut.step < 2) {
+    const ph = constrain(tut.hold / (tut.step === 0 ? 0.5 : 1), 0, 1);
+    fill(INK, 70); rect(cx - 90, by0 + 14, 180, 3, 2);
+    fill(INK, 240); rect(cx - 90, by0 + 14, 180 * ph, 3, 2);
+  }
+  // lista de verificación
+  textFont(SANS); textStyle(NORMAL); textSize(15); textAlign(CENTER, TOP);
+  fill(INK, 240);
+  text((tut.step > 0 ? '●' : '○') + '  voz            ' + (tut.step > 1 ? '●' : '○') + '  mano', cx, by0 + 36);
+  // avisos
+  let hint = '';
+  if (tut.step === 0 && !micAn && tut.t > 2.5) { hint = 'No encuentro el micrófono. Revisá el permiso del navegador; igual podés seguir.'; }
+  else if (tut.step === 1 && handsS.length > 0) { hint = 'mano detectada · mantenela un segundo'; }
+  else if (tut.step === 1 && tut.t > 5) { hint = 'Si la cámara no la ve, mantené el clic apretado y usá el mouse como mano.'; }
+  else if (tut.step === 0 && tut.t > 8) { hint = 'Hablá un poco más cerca del micrófono. Con auriculares con micrófono anda mejor.'; }
+  if (hint) {
+    fill(INK, 235);
+    block(hint, cx, by0 + 66, min(width * 0.8, 700), 15, 21, false);
+  }
+  // marcador de la mano
+  noFill(); stroke(INK, 220); strokeWeight(2);
+  for (let i = 0; i < pts.length; i++) { ellipse(pts[i].x, pts[i].y, 24); }
+  noStroke();
+  xbtn('skiptut', tut.step === 2 ? 'entrar  ›' : 'omitir verificación  ›', cx, height * 0.88, { size: 14, primary: tut.step === 2 });
+  drawHelpBtn();   // la pausa / ayuda siempre a mano
+  pop();
+}
+
+// ---------- 5. "TU MAPA" SUENA ----------
+function playMapNote(i) {
+  const deg = (i * 3 + floor(i / 5)) % 10;
+  const f = 261.63 * pow(2, (MAJOR[deg % 5] + 12 * floor(deg / 5)) / 12);
+  tone(f, 1.8, 0.05, 'sine');
+  if (i % 2 === 0) { tone(f * 2, 1.2, 0.018, 'sine'); }
+}
+
+// cada estrella suena en el momento en que aparece (mismo reloj que paintConstel: 2.6 s / cantidad de puntos)
+function sonifyMap() {
+  if (!epiActive() || epiPage !== 0) { mapSndIdx = 0; mapEnded = false; mapSndT = 0; return; }
+  if (epiPageT < mapSndT) { mapSndIdx = 0; mapEnded = false; }   // volvió a empezar
+  mapSndT = epiPageT;
+  const n = constel.length;
+  if (!n) { return; }
+  const per = 2.6 / n, stride = Math.max(1, Math.ceil(n / 24));
+  const upto = Math.min(n - 1, Math.floor(epiPageT / per));
+  while (mapSndIdx <= upto) {
+    if (mapSndIdx % stride === 0) { playMapNote(mapSndIdx); }
+    mapSndIdx++;
+  }
+  if (mapSndIdx >= n && !mapEnded) {
+    mapEnded = true;
+    [261.63, 329.63, 392].forEach(function (f, k) { setTimeout(function () { warmTone(f); }, 500 + k * 160); });
+  }
+}
+
+// ---------- 1. FRASES FINALES EN EL CIERRE ----------
+// Se toman de SCRIPT[7] (las entradas con "f"), para tener un solo lugar donde editarlas.
+function finalLines() { return SCRIPT[7].filter(function (e) { return e.f !== undefined; }).map(function (e) { return e.t; }); }
+
+// página 1: "Tu mapa" con la primera frase como subtítulo
+function drawEpiMap(e) {
+  const cx = width / 2;
+  const tsz = constrain(min(width * 0.046, height * 0.068), 29, 50);
+  const sz = constrain(min(width * 0.016, height * 0.024), 13, 19);
+  const F = finalLines(), mw = min(width * 0.8, 800);
+  textFont(SERIF); textStyle(ITALIC); textSize(tsz); textAlign(CENTER, TOP);
+  fill(INK, e * 255); text('Tu mapa', cx, height * 0.05);
+  let y = height * 0.05 + tsz * 1.2;
+  if (F[0]) {
+    fill(INK, e * 245);
+    y = block(F[0], cx, y, mw, sz * 1.3, sz * 1.3 * 1.4, true) + 4;
+  }
+  fill(INK, e * 230);
+  y = block('Cada punto es algo que hiciste para salir del pozo.', cx, y, mw, sz, sz * 1.5, false);
+  const bx = width * 0.1, by = max(y + 14, height * 0.2), bw = width * 0.8;
+  const bh = max(120, (height - 200) - by);
+  noFill(); stroke(INK, 45 * e); strokeWeight(1); rect(bx, by, bw, bh, 16);
+  noStroke();
+  paintConstel(drawingContext, { x: bx + 20, y: by + 20, w: bw - 40, h: bh - 40 }, epiPageT,
+    { anim: true, ink: [26, 26, 26], r: 4.5, line: 1, glow: 10, maxScale: 1.6 });
+  const n = max(mapTotal, constel.length);
+  textFont(SANS); textStyle(NORMAL); textSize(13); textAlign(CENTER, TOP);
+  fill(INK, e * 230);
+  text(n > 0 ? n + (n === 1 ? ' punto' : ' puntos') + ' · cada uno fue un gesto tuyo'
+    : 'Todavía no hay puntos: el mapa se arma con cada gesto, a tu ritmo.', cx, height - 190);
+}
+
+// página 2: psicoeducación, con la segunda frase antes de la nota final
+function infoLayout(y0, sz, W, doDraw, e) {
+  const cx = width / 2, left = cx - W / 2, gap = sz * 0.75;
+  const tsz = constrain(min(width * 0.042, height * 0.062), 26, 46);
+  let y = y0;
+  noStroke();
+  const para = (str, o) => {
+    const size = o.size || sz, ld = size * 1.4;
+    textFont(o.font || SERIF); textStyle(o.italic ? ITALIC : NORMAL); textSize(size);
+    const x = o.bullet ? left + 26 : cx, mw = o.bullet ? W - 26 : W;
+    const L = wrapLines(str, mw);
+    if (doDraw) {
+      fill(INK, (o.a || 235) * e);
+      textAlign(o.bullet ? LEFT : CENTER, TOP);
+      for (let i = 0; i < L.length; i++) { text(L[i], x, y + i * ld); }
+      if (o.bullet) { fill(INK, 200 * e); ellipse(left + 8, y + ld * 0.5, 6); }
+    }
+    y += L.length * ld;
+  };
+  textFont(SERIF); textStyle(ITALIC); textSize(tsz);
+  if (doDraw) { fill(INK, 255 * e); textAlign(CENTER, TOP); text(PSICO.titulo, cx, y); }
+  y += tsz * 1.2 + gap * 0.6;
+  para(PSICO.intro, {});
+  y += gap * 0.7;
+  for (let i = 0; i < PSICO.signos.length; i++) { para(PSICO.signos[i], { bullet: true }); y += gap * 0.45; }
+  y += gap * 0.5;
+  para(PSICO.duracion, { italic: true, a: 225 });
+  y += gap * 1.1;
+  const ls = sz * 0.8;
+  if (doDraw) {
+    textFont(SANS); textStyle(NORMAL); textSize(ls); textAlign(CENTER, TOP);
+    fill(INK, 200 * e); sp(PSICO.tratLabel, cx, y, 4);
+  }
+  y += ls * 1.7;
+  para(PSICO.trat, {});
+  y += gap * 0.9;
+  const F = finalLines();
+  if (F[1]) { para(F[1], { italic: true, size: sz * 1.05, a: 245 }); y += gap * 0.9; }
+  para(PSICO.nota, { font: SANS, size: max(13, sz * 0.8), a: 200 });
+  return y - y0;
+}
+
+// navegación del cierre: guardar + volver a escuchar el mapa, anterior / siguiente y puntitos
+function drawEpiNav() {
+  if (!epiActive()) { return; }
+  const cx = width / 2, cy = height - 84;
+  if (epiPage === 0 && constel.length > 0) {
+    textFont(SANS); textStyle(NORMAL); textSize(14);
+    const l1 = 'guardar como imagen', l2 = 'volver a escuchar';
+    const w1 = textWidth(l1) + 44, w2 = textWidth(l2) + 44, tot = w1 + w2 + 14;
+    xbtn('save', l1, cx - tot / 2 + w1 / 2, height - 140, { primary: true, size: 14 });
+    xbtn('replay', l2, cx + tot / 2 - w2 / 2, height - 140, { size: 14 });
+  }
+  if (epiPage > 0) { xbtn('prev', '‹  anterior', cx - 120, cy, { size: 13 }); }
+  if (epiPage < 2) { xbtn('next', 'siguiente  ›', cx + 120, cy, { size: 13 }); }
+  noStroke();
+  for (let i = 0; i < 3; i++) { fill(INK, i === epiPage ? 230 : 80); ellipse(cx + (i - 1) * 16, cy, i === epiPage ? 8 : 6); }
+}
+
+// ---------- ENGANCHES ----------
+const _x2Draw = draw;
+draw = function () {
+  _x2Draw();
+  rzW = width; rzH = height;
+  if (!started || helpOpen) { return; }
+  push();
+  sonifyMap();
+  if (inPro && !tut.on) { drawSkipProBtn(); }
+  if (tut.on && cal.mode === 0) { drawTut(); }
+  pop();
+  textFont(SERIF);
+};
+
+const _x2Mouse = mousePressed;
+mousePressed = function () {
+  if (helpOpen && volHit()) { volDrag = true; volFromMouse(); return false; }
+  return _x2Mouse.apply(this, arguments);
+};
+
+const _x2Key = keyPressed;
+keyPressed = function () {
+  if (helpOpen) {
+    if (keyCode === LEFT_ARROW || keyCode === DOWN_ARROW) { setVolume(masterVol - 0.1); previewVol(); return false; }
+    if (keyCode === RIGHT_ARROW || keyCode === UP_ARROW) { setVolume(masterVol + 0.1); previewVol(); return false; }
+  } else if (started && inPro && (key === 's' || key === 'S')) {
+    skipPrologue();
+    return false;
+  }
+  return _x2Key.apply(this, arguments);
+};
+
+const _x2Act = xbAct;
+xbAct = function (id) {
+  if (id === 'skippro') { skipPrologue(); }
+  else if (id === 'skiptut') { if (tut.on) { tutEnd(); } }
+  else if (id === 'replay') { epiPageT = 0; }
+  else { _x2Act(id); }
+};
+  </script>
+</body>
+</html>
